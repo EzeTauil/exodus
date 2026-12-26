@@ -10,7 +10,9 @@ default_max_context_tokens = 700000
 custom_api_base=""
 
 [llm.default_provider_config]
-api_key = "AIzaSyD0Zu6YJBq4yDFyD6YJYJYJYJYJYJYJYJY"
+# Your LLM provider API key. You can also set it via the EXODUS_API_KEY
+# environment variable, which takes priority over this file.
+api_key = "<YOUR_API_KEY>"
 
 [agent]
 default_agent = "triage_agent"

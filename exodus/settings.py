@@ -3,6 +3,7 @@ try:
 except ImportError:
     # Fallback for older python versions if needed, though project requires >= 3.11
     import tomli as tomllib
+import os
 from pathlib import Path
 from typing import Any, Dict
 
@@ -43,8 +44,31 @@ class Settings:
         else:
             self._config = {}
 
-        # Here we could override with environment variables if needed
-        # self._override_from_env()
+        ### Environment variables override the TOML file (useful to keep secrets
+        ### out of settings.toml). Applied after loading the TOML so env always wins.
+        self._override_from_env()
+
+    ### Maps environment variable -> dotted path in the config. Add more as needed.
+    _ENV_OVERRIDES = {
+        ### API key for the LLM provider. Takes priority over
+        ### [llm.default_provider_config].api_key in settings.toml.
+        "EXODUS_API_KEY": ("llm", "default_provider_config", "api_key"),
+    }
+
+    def _override_from_env(self) -> None:
+        """Override config values from environment variables (env wins over TOML)."""
+        for env_var, path in self._ENV_OVERRIDES.items():
+            value = os.environ.get(env_var)
+            if not value:
+                continue
+            node = self._config
+            for key in path[:-1]:
+                existing = node.get(key)
+                if not isinstance(existing, dict):
+                    existing = {}
+                    node[key] = existing
+                node = existing
+            node[path[-1]] = value
 
     def settings_file_path(self) -> Path:
         return self._settings_file

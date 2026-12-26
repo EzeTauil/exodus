@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 
-DEFAULT_API_KEY = '"AIzaSyD0Zu6YJBq4yDFyD6YJYJYJYJYJYJYJYJY"'
+DEFAULT_API_KEY = '"<YOUR_API_KEY>"'
 DEFAULT_MODEL = '"gemini/gemini-2.5-flash"'
 DEFAULT_EXECUTION_MODE = '"docker"'
 
