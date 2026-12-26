@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from exodus.core.models.agent import AgentDefinition
-from exodus.settings import settings
+from exodus.settings import DEFAULT_MAX_ITERATIONS, settings
 
 
 class TestAgentDefinitionLoading:
@@ -136,8 +136,14 @@ system_prompt = "You are helpful"
             assert agent.tools == expected_tools
 
             # Verify config has defaults
-            assert agent.config["max_iterations"] == settings.get("agent.max_iterations", 10)
-            assert agent.config["execution_mode"] == settings.get("agent.execution_mode", "local")
+            assert agent.config["max_iterations"] == settings.get(
+                "agent.max_iterations", DEFAULT_MAX_ITERATIONS
+            )
+            # Default execution_mode is "docker" since #1 (was "local"); keep the
+            # fallback here in sync with exodus/core/models/agent.py.
+            assert agent.config["execution_mode"] == settings.get(
+                "agent.execution_mode", "docker"
+            )
 
             # Verify LLM config uses global settings
             assert agent.llm_config is not None
