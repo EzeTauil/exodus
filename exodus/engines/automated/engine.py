@@ -9,6 +9,7 @@ from exodus.core.models.events import AgentChange, AutomatedEvent, ToolCallEvent
 from exodus.core.models.llm import LLMProvider
 from exodus.core.models.memory import MemoryManager, Message
 from exodus.core.models.plan import Plan, ReflectionAction, TaskStatus
+from exodus.core.scope import ScopeViolation
 from exodus.core.tools.tool_executor import ToolExecutor
 from exodus.engines.automated.checkpoint import CheckpointManager
 from exodus.engines.automated.evaluator import Evaluator
@@ -454,6 +455,30 @@ class AutomatedAgentEngine(AgentEngine):
                         )
 
                         logger.debug(f"Tool {function_name} executed successfully")
+                    except ScopeViolation as sv:
+                        ### Out-of-scope target in autonomous mode: never expand scope
+                        ### on our own. Reuse the ESCALATE mechanism: checkpoint, emit an
+                        ### escalation event with the proposed target, and pause (stop the
+                        ### run). The operator authorizes the target (adds it to the
+                        ### allow-list) and resumes with `auto --resume --session <id>`.
+                        logger.warning(
+                            f"Scope escalation: tool '{function_name}' hit out-of-scope "
+                            f"target '{sv.target}'. Pausing for operator approval."
+                        )
+                        self.checkpoint_manager.save(self.plan, session_id)
+                        yield AutomatedEvent(
+                            event_type="escalation_requested",
+                            data={
+                                "reason": (
+                                    f"Out-of-scope target '{sv.target}' requested by tool "
+                                    f"'{function_name}'. Add it to the scope allow-list and "
+                                    f"resume with: exodus auto --resume --session {session_id}"
+                                ),
+                                "target": sv.target,
+                                "scope_violation": True,
+                            },
+                        )
+                        return
                     except Exception as e:
                         logger.error(f"Error executing tool {function_name}: {e}")
                         error_msg = f"Error: {str(e)}"

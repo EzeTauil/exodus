@@ -1,0 +1,322 @@
+"""Tests for scope enforcement (#2a): Scope model, target extraction, the
+ToolExecutor hook, and the engine behaviours (chat BLOCKED, auto ESCALATE).
+
+The negative/engine tests need NO docker: an out-of-scope target is blocked BEFORE
+the execution driver is ever reached, so no container/LLM is required.
+"""
+
+import json
+
+import pytest
+
+from exodus.core.models.agent import AgentDefinition
+from exodus.core.models.events import AutomatedEvent, ToolResultEvent
+from exodus.core.models.llm import LLMConfig, LLMProvider, LLMProviderResponse
+from exodus.core.scope import Scope, ScopeViolation, extract_targets
+
+
+# --------------------------------------------------------------------------- #
+# Unit: extract_targets
+# --------------------------------------------------------------------------- #
+def test_extract_ipv4_from_command():
+    assert extract_targets("nmap -p- --open 10.10.10.5") == ["10.10.10.5"]
+
+
+def test_extract_url_host_and_ignores_wordlist_path():
+    targets = extract_targets(
+        "gobuster dir -u http://10.10.10.5:8080 -w /usr/share/wordlists/dirb/common.txt"
+    )
+    assert "10.10.10.5:8080" in targets
+    ### The wordlist path / filename must NOT be treated as a target.
+    assert not any("common" in t for t in targets)
+    assert not any("wordlists" in t for t in targets)
+
+
+def test_extract_domain_but_not_filenames():
+    targets = extract_targets("curl http://target.example.com/report.md && cat linpeas.sh")
+    assert "target.example.com" in targets
+    assert "report.md" not in targets
+    assert "linpeas.sh" not in targets
+
+
+def test_extract_ignores_localhost():
+    assert extract_targets("curl http://127.0.0.1:8000 ; nc localhost 4444") == []
+
+
+# --------------------------------------------------------------------------- #
+# Unit: Scope.is_in_scope
+# --------------------------------------------------------------------------- #
+def test_ip_in_and_out_of_cidr():
+    s = Scope(allow=["10.10.10.0/24"])
+    assert s.is_in_scope("10.10.10.5") is True
+    assert s.is_in_scope("10.10.11.5") is False
+
+
+def test_domain_and_subdomain():
+    s = Scope(allow=["example.com"])
+    assert s.is_in_scope("example.com") is True
+    assert s.is_in_scope("api.example.com") is True
+    assert s.is_in_scope("evil.com") is False
+    assert s.is_in_scope("notexample.com") is False
+
+
+def test_ports_optional():
+    s = Scope(allow=["10.0.0.5"], ports=[80, 443])
+    assert s.is_in_scope("10.0.0.5") is True          # no port -> ignored
+    assert s.is_in_scope("10.0.0.5:80") is True
+    assert s.is_in_scope("10.0.0.5:22") is False
+
+
+def test_localhost_always_in_scope():
+    s = Scope(allow=["10.0.0.0/24"])
+    assert s.is_in_scope("127.0.0.1") is True
+    assert s.is_in_scope("localhost") is True
+
+
+def test_deny_wins_over_allow():
+    s = Scope(allow=["10.10.10.0/24"], deny=["10.10.10.1"])
+    assert s.is_in_scope("10.10.10.5") is True
+    assert s.is_in_scope("10.10.10.1") is False
+
+
+def test_disabled_when_empty_allows_everything():
+    s = Scope()
+    assert s.is_enabled() is False
+    assert s.is_in_scope("1.2.3.4") is True
+
+
+def test_enforce_empty_allowlist_denies_all():
+    s = Scope(enforce=True)
+    assert s.is_enabled() is True
+    assert s.is_in_scope("1.2.3.4") is False
+    assert s.is_in_scope("127.0.0.1") is True  # loopback still allowed
+
+
+def test_add_target_extends_scope():
+    s = Scope(allow=["10.0.0.0/24"])
+    assert s.is_in_scope("8.8.8.8") is False
+    s.add_target("8.8.8.8")
+    assert s.is_in_scope("8.8.8.8") is True
+
+
+# --------------------------------------------------------------------------- #
+# Unit: ToolExecutor hook raises ScopeViolation before executing
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def local_executor():
+    """A ToolExecutor forced to 'local' with a known scope (no docker needed)."""
+    from exodus.core.registries import tool_registry
+    from exodus.core.tools.tool_executor import ToolExecutor
+    from exodus.settings import settings
+
+    settings._config.setdefault("agent", {})["execution_mode"] = "local"
+    tool_registry.load_from_plugins()
+    ex = ToolExecutor()
+    ex.scope = Scope(allow=["10.10.10.0/24"])
+    return ex
+
+
+def test_validate_scope_raises_out_of_scope(local_executor):
+    with pytest.raises(ScopeViolation) as exc:
+        local_executor._validate_scope(
+            "shell", {"action": "create", "session_name": "s", "command": "nmap 45.33.32.156"}
+        )
+    assert exc.value.target == "45.33.32.156"
+
+
+def test_validate_scope_passes_in_scope(local_executor):
+    ### Must NOT raise for an in-scope target.
+    local_executor._validate_scope(
+        "shell", {"command": "nmap -p- 10.10.10.5", "session_name": "s"}
+    )
+
+
+@pytest.mark.asyncio
+async def test_execute_raises_scope_violation(local_executor):
+    with pytest.raises(ScopeViolation):
+        await local_executor.execute("shell", {"command": "curl http://8.8.8.8"})
+
+
+# --------------------------------------------------------------------------- #
+# Fake LLM provider for engine tests (no network, no docker)
+# --------------------------------------------------------------------------- #
+class _FakeFunction:
+    def __init__(self, name, arguments):
+        self.name = name
+        self.arguments = arguments
+
+
+class _FakeToolCall:
+    def __init__(self, name, arguments, call_id="call_1"):
+        self.function = _FakeFunction(name, arguments)
+        self.id = call_id
+        self.type = "function"
+
+
+class _FakeResponse(LLMProviderResponse):
+    def __init__(self, content=None, tool_calls=None):
+        super().__init__(response=None)
+        self._content = content
+        self._tool_calls = tool_calls
+
+    def get_content(self):
+        return self._content
+
+    def is_tool_call(self):
+        return self._tool_calls is not None
+
+    def get_tool_calls(self):
+        return self._tool_calls
+
+
+class FakeProvider(LLMProvider):
+    """Returns scripted responses. `scripts` is a list of (content, tool_calls) used
+    turn by turn via rebuild_response. `plan_json` is returned for structured planning."""
+
+    def __init__(self, scripts, plan_json=None):
+        super().__init__(LLMConfig(api_key="x", model="fake/model"))
+        self._scripts = scripts
+        self._turn = 0
+        self._plan_json = plan_json
+
+    async def generate(self, messages, tools_schema=None, output_schema=None, **kwargs):
+        if output_schema is not None and getattr(output_schema, "__name__", "") == "LLMGeneratedPlan":
+            return _FakeResponse(content=self._plan_json)
+        return _FakeResponse(content="{}")
+
+    async def generate_stream(self, messages, tools_schema=None, output_schema=None, **kwargs):
+        return
+        yield  # pragma: no cover  (makes this an async generator that yields nothing)
+
+    def rebuild_response(self, chunks):
+        idx = min(self._turn, len(self._scripts) - 1)
+        self._turn += 1
+        content, tool_calls = self._scripts[idx]
+        return _FakeResponse(content=content, tool_calls=tool_calls)
+
+    def count_tokens(self, messages):
+        return 0
+
+    async def close(self):
+        pass
+
+
+def _agent_def():
+    return AgentDefinition(
+        name="recon_agent",
+        description="test",
+        system_prompt="You are a test agent.",
+        tools=["shell"],
+        config={"max_iterations": 10},
+        llm_config=LLMConfig(api_key="x", model="fake/model", max_context_tokens=None),
+        handoffs=[],
+    )
+
+
+def _tool_executor_in_scope():
+    from exodus.core.registries import tool_registry
+    from exodus.core.tools.tool_executor import ToolExecutor
+    from exodus.settings import settings
+
+    settings._config.setdefault("agent", {})["execution_mode"] = "local"
+    tool_registry.load_from_plugins()
+    ex = ToolExecutor()
+    ex.scope = Scope(allow=["10.10.10.0/24"])
+    return ex
+
+
+# --------------------------------------------------------------------------- #
+# Engine negative test: chat -> BLOCKED tool result, session not cut
+# --------------------------------------------------------------------------- #
+@pytest.mark.asyncio
+async def test_chat_blocks_out_of_scope():
+    from exodus.agent_engine import AgentEngine
+    from exodus.core.memory.local_json_memory import LocalJsonMemoryManager
+
+    out_of_scope_args = json.dumps(
+        {"action": "create", "session_name": "s", "command": "nmap -p- 45.33.32.156"}
+    )
+    provider = FakeProvider(
+        scripts=[
+            ("", [_FakeToolCall("shell", out_of_scope_args)]),  # turn 0: out-of-scope tool call
+            ("All done.", None),                                # turn 1: finish
+        ]
+    )
+    engine = AgentEngine(
+        llm_provider=provider,
+        memory_manager=LocalJsonMemoryManager(),
+        tool_executor=_tool_executor_in_scope(),
+        agent_definition=_agent_def(),
+    )
+
+    events = [e async for e in engine.run_loop("scan 45.33.32.156")]
+
+    blocked = [
+        e for e in events if isinstance(e, ToolResultEvent) and "BLOCKED" in e.result
+    ]
+    assert blocked, "expected a BLOCKED tool result"
+    assert "45.33.32.156" in blocked[0].result
+    ### Session kept going and finished normally: a later assistant message exists.
+    ### (FakeProvider returns the final content via rebuild_response, not as streamed
+    ### deltas, so we assert on memory rather than on a yielded text event.)
+    msgs = engine.memory_manager.get_memory()
+    assert any(
+        m.role == "assistant" and m.content and "done" in m.content.lower() for m in msgs
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Engine negative test: auto -> ESCALATE + checkpoint, nothing executed
+# --------------------------------------------------------------------------- #
+@pytest.mark.asyncio
+async def test_auto_escalates_out_of_scope(tmp_path):
+    from exodus.core.memory.local_json_memory import LocalJsonMemoryManager
+    from exodus.engines.automated.engine import AutomatedAgentEngine
+
+    plan_json = json.dumps(
+        {
+            "goal": "scan target",
+            "context": "",
+            "tasks": [
+                {
+                    "id": "task_1",
+                    "description": "scan the target",
+                    "success_criteria": "ports found",
+                    "dependencies": [],
+                    "max_attempts": 3,
+                }
+            ],
+        }
+    )
+    out_of_scope_args = json.dumps(
+        {"action": "create", "session_name": "s", "command": "nmap -p- 45.33.32.156"}
+    )
+    provider = FakeProvider(
+        scripts=[("", [_FakeToolCall("shell", out_of_scope_args)])],
+        plan_json=plan_json,
+    )
+    engine = AutomatedAgentEngine(
+        llm_provider=provider,
+        memory_manager=LocalJsonMemoryManager(),
+        tool_executor=_tool_executor_in_scope(),
+        agent_definition=_agent_def(),
+        checkpoint_dir=tmp_path,
+    )
+
+    events = [
+        e
+        async for e in engine.run_automated(objective="scan 45.33.32.156", session_id="neg_test")
+    ]
+
+    escalations = [
+        e
+        for e in events
+        if isinstance(e, AutomatedEvent) and e.event_type == "escalation_requested"
+    ]
+    assert escalations, "expected an escalation_requested event"
+    assert escalations[0].data.get("target") == "45.33.32.156"
+    assert escalations[0].data.get("scope_violation") is True
+    ### Nothing was actually executed: no ToolResultEvent with command output.
+    assert not [e for e in events if isinstance(e, ToolResultEvent)]
+    ### Checkpoint was saved for resume.
+    assert (tmp_path / "plan_neg_test.json").exists()

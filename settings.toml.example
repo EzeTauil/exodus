@@ -34,6 +34,21 @@ execution_mode = "docker"
 default_image = "exodus-security-executor:latest"
 default_image_name = "exodus_container"
 
+[scope]
+# Scope enforcement (allow-list) validated IN CODE before every tool execution.
+# Enforcement is ACTIVE when `allow` has entries (or `enforce = true` below).
+# When this section is empty/absent, enforcement is OFF (no target restriction).
+#   allow -> authorized targets: IPs, CIDRs, domains (and their subdomains).
+#   deny  -> explicit blocks (take priority over allow).
+#   ports -> optional: if set, only these ports are in scope.
+#   enforce -> optional: force enforcement even with an empty allow-list (deny-all).
+# Out-of-scope targets are blocked (chat) or escalate to the operator (auto); the
+# scope is NEVER expanded automatically. localhost/127.0.0.1 are always allowed.
+# allow = ["10.10.10.0/24", "target.example.com"]
+# deny = []
+# ports = []
+# enforce = false
+
 [agent.memory.local]
 type = "json"
 workspace = ""

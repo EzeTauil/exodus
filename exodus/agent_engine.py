@@ -7,6 +7,7 @@ from exodus.core.models.events import AgentChange, ToolCallEvent, ToolResultEven
 from exodus.core.models.llm import LLMProvider
 from exodus.core.models.memory import MemoryManager, Message
 from exodus.core.registries import agent_registry
+from exodus.core.scope import ScopeViolation
 from exodus.core.tools.tool_executor import ToolExecutor
 from exodus.logs import logger
 from exodus.settings import settings
@@ -275,6 +276,31 @@ class AgentEngine:
                         )
 
                         logger.debug(f"Tool {function_name} executed successfully")
+                    except ScopeViolation as sv:
+                        ### Out-of-scope target: block (don't execute), tell the agent.
+                        ### The interactive y/n approval flow is #2b; for now we return a
+                        ### BLOCKED tool result and keep the session alive.
+                        blocked_msg = (
+                            f"BLOCKED: target '{sv.target}' is out of scope. "
+                            f"The command was NOT executed. Ask the operator to authorize "
+                            f"this target before retrying, or work on an in-scope target."
+                        )
+                        logger.warning(
+                            f"Tool '{function_name}' blocked by scope: {sv.target}"
+                        )
+                        yield ToolResultEvent(
+                            tool_name=function_name, tool_args=function_args, result=blocked_msg
+                        )
+                        self.memory_manager.add_memory(
+                            Message(
+                                role="tool",
+                                content=blocked_msg,
+                                timestamp=datetime.now(),
+                                tool_call_id=tool_call_id,
+                                name=function_name,
+                                agent_name=self.agent_definition.name,
+                            )
+                        )
                     except Exception as e:
                         logger.error(f"Error executing tool {function_name}: {e}")
                         error_msg = f"Error: {str(e)}"
