@@ -527,3 +527,118 @@ async def test_auto_per_task_limit_uses_dedicated_key(monkeypatch, tmp_path):
     _ = [e async for e in engine.run_automated(objective="scan", session_id="lim")]
     ### Bounded by per-task=2 (~3 executions); legacy 99 would run ~100 times.
     assert 2 <= _PROBE_CALLS["n"] <= 5
+
+
+# --------------------------------------------------------------------------- #
+# #8: retry wrapper (transient vs permanent) + malformed/invalid tool args
+# --------------------------------------------------------------------------- #
+import litellm  # noqa: E402
+from exodus.core.providers.retry import call_with_retry  # noqa: E402
+
+
+@pytest.mark.asyncio
+async def test_retry_transient_then_success():
+    slept = []
+
+    async def fake_sleep(d):
+        slept.append(d)
+
+    calls = {"n": 0}
+
+    async def flaky():
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            raise litellm.RateLimitError("rate", "prov", "model")
+        return "ok"
+
+    res = await call_with_retry(flaky, retries=3, base_delay=0.01,
+                                sleep=fake_sleep, rng=lambda: 0.5)
+    assert res == "ok"
+    assert calls["n"] == 3        # 1 try + 2 retries
+    assert len(slept) == 2        # backed off before each retry
+    assert slept[1] >= slept[0]   # exponential growth
+
+
+@pytest.mark.asyncio
+async def test_retry_permanent_fails_fast():
+    slept = []
+
+    async def fake_sleep(d):
+        slept.append(d)
+
+    calls = {"n": 0}
+
+    async def perm():
+        calls["n"] += 1
+        raise litellm.AuthenticationError("bad key", "prov", "model")
+
+    with pytest.raises(litellm.AuthenticationError):
+        await call_with_retry(perm, retries=3, base_delay=0.01, sleep=fake_sleep)
+    assert calls["n"] == 1        # never retried
+    assert slept == []            # never slept
+
+
+@pytest.mark.asyncio
+async def test_retry_transient_exhausts_and_raises():
+    slept = []
+
+    async def fake_sleep(d):
+        slept.append(d)
+
+    async def always_429():
+        raise litellm.RateLimitError("rate", "prov", "model")
+
+    with pytest.raises(litellm.RateLimitError):
+        await call_with_retry(always_429, retries=2, base_delay=0.01,
+                              sleep=fake_sleep, rng=lambda: 0.0)
+    assert len(slept) == 2        # slept exactly `retries` times
+
+
+@pytest.mark.asyncio
+async def test_malformed_args_do_not_crash_loop():
+    from exodus.agent_engine import AgentEngine
+    from exodus.core.memory.local_json_memory import LocalJsonMemoryManager
+
+    _PROBE_CALLS["n"] = 0
+    provider = FakeProvider(scripts=[
+        ("", [_FakeToolCall("probe", "{not valid json", "cZ")]),
+        ("done", None),
+    ])
+    mem = LocalJsonMemoryManager()
+    engine = AgentEngine(provider, mem, _tool_executor_with_probe(), _agent_def_probe())
+
+    events = [e async for e in engine.run_loop("do it")]
+    results = [e for e in events if isinstance(e, ToolResultEvent)]
+
+    assert _PROBE_CALLS["n"] == 0                       # not executed
+    assert results and "could not parse" in results[0].result
+    ### tool-result paired with the failing tool_call_id -> valid history
+    tool_msgs = [m for m in mem.get_memory()
+                 if getattr(m, "role", None) == "tool"
+                 and getattr(m, "tool_call_id", None) == "cZ"]
+    assert len(tool_msgs) == 1
+    ### session kept going and produced the next-turn final answer
+    assert any(getattr(m, "role", None) == "assistant" and "done" in (m.content or "")
+               for m in mem.get_memory())
+
+
+@pytest.mark.asyncio
+async def test_schema_mismatch_returns_clear_error():
+    from exodus.agent_engine import AgentEngine
+    from exodus.core.memory.local_json_memory import LocalJsonMemoryManager
+
+    _PROBE_CALLS["n"] = 0
+    ### valid JSON but missing required 'target' -> pydantic validation fails
+    provider = FakeProvider(scripts=[
+        ("", [_FakeToolCall("probe", "{}", "cY")]),
+        ("done", None),
+    ])
+    engine = AgentEngine(
+        provider, LocalJsonMemoryManager(), _tool_executor_with_probe(), _agent_def_probe()
+    )
+
+    events = [e async for e in engine.run_loop("do it")]
+    results = [e for e in events if isinstance(e, ToolResultEvent)]
+
+    assert _PROBE_CALLS["n"] == 0
+    assert results and "do not match its schema" in results[0].result

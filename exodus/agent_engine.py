@@ -6,7 +6,7 @@ from exodus.core.models.agent import AgentDefinition, HandoffRequest
 from exodus.core.models.events import AgentChange, ToolCallEvent, ToolResultEvent
 from exodus.core.models.llm import LLMProvider
 from exodus.core.models.memory import MemoryManager, Message
-from exodus.core.registries import agent_registry
+from exodus.core.registries import agent_registry, tool_registry
 from exodus.core.scope import ScopeViolation
 from exodus.core.tools.tool_executor import ToolExecutor
 from exodus.logs import logger
@@ -170,6 +170,52 @@ class AgentEngine:
 
         return handoff_tools
 
+    def _parse_and_validate_args(self, function_name, raw_arguments):
+        """Parse a tool call's arguments as JSON and validate them against the tool's
+        generated schema.
+
+        Returns ``(args_dict, None)`` on success, or ``(None, error_message)`` when the
+        payload is malformed or does not match the schema, so the caller can hand the
+        error back to the model (as a tool result) and let it self-correct, instead of
+        letting a bad model output crash the whole loop.
+        """
+        try:
+            if raw_arguments is None or raw_arguments == "":
+                args = {}
+            elif isinstance(raw_arguments, str):
+                args = json.loads(raw_arguments)
+            else:
+                args = raw_arguments
+        except (json.JSONDecodeError, TypeError) as exc:
+            return None, (
+                f"ERROR: could not parse the arguments for tool '{function_name}' as "
+                f"JSON ({exc}). Resend the tool call with a single valid JSON object "
+                f"as its arguments."
+            )
+
+        if not isinstance(args, dict):
+            return None, (
+                f"ERROR: arguments for tool '{function_name}' must be a JSON object, "
+                f"got {type(args).__name__}. Resend the tool call with a JSON object."
+            )
+
+        ### Validate against the tool's generated pydantic schema when available.
+        ### Handoff tools (transfer_to_*) are synthetic and have no registered model.
+        if not function_name.startswith("transfer_to_") and (
+            function_name in tool_registry.get_tool_list()
+        ):
+            model = getattr(tool_registry.get_tool(function_name), "pydantic_model", None)
+            if model is not None:
+                try:
+                    model.model_validate(args)
+                except Exception as exc:  # pydantic ValidationError (and anything odd)
+                    return None, (
+                        f"ERROR: arguments for tool '{function_name}' do not match its "
+                        f"schema: {exc}. Fix the arguments and call the tool again."
+                    )
+
+        return args, None
+
     async def run_loop(self, user_input: str) -> AsyncIterator[Union[str, HandoffRequest]]:
         """
         Execute the agent loop. Yields chunks of text or HandoffRequest.
@@ -232,8 +278,30 @@ class AgentEngine:
 
                 for tool_call in tool_calls:
                     function_name = tool_call.function.name
-                    function_args = json.loads(tool_call.function.arguments)
                     tool_call_id = tool_call.id
+
+                    ### Parse/validate args WITHOUT crashing the loop on bad model output.
+                    ### On failure, return a clear tool-result error paired with this
+                    ### tool_call_id (so the assistant/tool history stays valid) and move on.
+                    function_args, args_error = self._parse_and_validate_args(
+                        function_name, tool_call.function.arguments
+                    )
+                    if args_error is not None:
+                        logger.warning(f"Rejected tool call '{function_name}': {args_error}")
+                        yield ToolResultEvent(
+                            tool_name=function_name, tool_args={}, result=args_error
+                        )
+                        self.memory_manager.add_memory(
+                            Message(
+                                role="tool",
+                                content=args_error,
+                                timestamp=datetime.now(),
+                                tool_call_id=tool_call_id,
+                                name=function_name,
+                                agent_name=self.agent_definition.name,
+                            )
+                        )
+                        continue
 
                     ### Check if this is a handoff request
                     if function_name.startswith("transfer_to_"):

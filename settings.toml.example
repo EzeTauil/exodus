@@ -8,6 +8,12 @@ default_temperature = 1
 default_max_tokens = 100000
 default_max_context_tokens = 700000
 custom_api_base=""
+# Retry policy for TRANSIENT LLM errors (rate limits, timeouts, 5xx, connection
+# drops) with exponential backoff + jitter. Permanent errors (auth, bad request)
+# are never retried. Handled by EXODUS's own wrapper; litellm's native retry is
+# disabled so they don't multiply.
+num_retries = 3        # max retries after the first attempt (0 disables retrying)
+retry_base_delay = 0.5 # base backoff in seconds (grows ~2x per attempt)
 
 [llm.default_provider_config]
 # Your LLM provider API key. You can also set it via the EXODUS_API_KEY

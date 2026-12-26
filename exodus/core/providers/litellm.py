@@ -8,6 +8,8 @@ from litellm.types.utils import ModelResponse
 from exodus.core.models.llm import LLMConfig, LLMProvider, LLMProviderResponse
 from exodus.core.models.memory import Message
 from exodus.core.models.types import OutputSchemaType
+from exodus.core.providers.retry import call_with_retry
+from exodus.settings import settings
 
 
 class LitellmProviderResponse(LLMProviderResponse):
@@ -40,6 +42,12 @@ class LitellmProvider(LLMProvider[ModelResponse]):
             client_session=self._custom_session_handler
         )
 
+        ### Retry policy for transient LLM errors (handled by our own wrapper, see
+        ### providers/retry.py). litellm's native retry is disabled below via
+        ### num_retries=0 so the two layers don't multiply each other.
+        self._num_retries = int(settings.get("llm.num_retries", 3))
+        self._retry_base_delay = float(settings.get("llm.retry_base_delay", 0.5))
+
     def _build_completion_args(
         self,
         messages: List[Union[Message, Dict[str, Any]]],
@@ -60,6 +68,8 @@ class LitellmProvider(LLMProvider[ModelResponse]):
             "api_key": self.config.api_key,
             "temperature": self.config.temperature,
             "max_tokens": self.config.max_tokens,
+            ### Disable litellm's native retry: our wrapper owns retries/backoff.
+            "num_retries": 0,
         }
 
         # Only add tools if they are provided and not empty
@@ -87,7 +97,11 @@ class LitellmProvider(LLMProvider[ModelResponse]):
         completion_args = self._build_completion_args(
             messages, tools_schema, output_schema, **kwargs
         )
-        response = await litellm.acompletion(**completion_args)
+        response = await call_with_retry(
+            lambda: litellm.acompletion(**completion_args),
+            retries=self._num_retries,
+            base_delay=self._retry_base_delay,
+        )
         return LitellmProviderResponse(response)
 
     async def generate_stream(
@@ -102,8 +116,14 @@ class LitellmProvider(LLMProvider[ModelResponse]):
         )
         completion_args["stream"] = True
 
-        ### In LiteLLM, awaiting acompletion with stream=True returns the generator
-        response = await litellm.acompletion(**completion_args)
+        ### In LiteLLM, awaiting acompletion with stream=True returns the generator.
+        ### Retry covers establishing the stream (transient errors at call time); a
+        ### drop mid-iteration is not retried (chunks are consumed outside the wrapper).
+        response = await call_with_retry(
+            lambda: litellm.acompletion(**completion_args),
+            retries=self._num_retries,
+            base_delay=self._retry_base_delay,
+        )
         async for chunk in response:
             yield chunk
 

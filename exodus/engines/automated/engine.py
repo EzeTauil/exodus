@@ -368,8 +368,30 @@ class AutomatedAgentEngine(AgentEngine):
                 handoff_occurred = False
                 for tool_call in tool_calls:
                     function_name = tool_call.function.name
-                    function_args = json.loads(tool_call.function.arguments)
                     tool_call_id = tool_call.id
+
+                    ### Parse/validate args WITHOUT crashing the loop on bad model output.
+                    ### On failure, return a clear tool-result error paired with this
+                    ### tool_call_id and continue (keeps assistant/tool history valid).
+                    function_args, args_error = self._parse_and_validate_args(
+                        function_name, tool_call.function.arguments
+                    )
+                    if args_error is not None:
+                        logger.warning(f"Rejected tool call '{function_name}': {args_error}")
+                        yield ToolResultEvent(
+                            tool_name=function_name, tool_args={}, result=args_error
+                        )
+                        self.memory_manager.add_memory(
+                            Message(
+                                role="tool",
+                                content=args_error,
+                                timestamp=datetime.now(),
+                                tool_call_id=tool_call_id,
+                                name=function_name,
+                                agent_name=self.agent_definition.name,
+                            )
+                        )
+                        continue
 
                     ### Check if this is a handoff request
                     if function_name.startswith("transfer_to_"):
