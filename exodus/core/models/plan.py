@@ -143,12 +143,14 @@ class Plan(BaseModel):
         failed = 0
         in_progress = 0
         total = 0
+        completed_score_sum = 0.0
 
         for task in self.tasks:
             total += 1
             match task.status:
                 case TaskStatus.COMPLETED:
                     completed += 1
+                    completed_score_sum += task.score
                 case TaskStatus.FAILED:
                     failed += 1
                 case TaskStatus.IN_PROGRESS:
@@ -163,5 +165,8 @@ class Plan(BaseModel):
             "in_progress": in_progress,
             "pending": total - completed - failed - in_progress,
             "completion_rate": completed / total if total > 0 else 0,
-            "avg_score": completed / max(completed, 1) if completed > 0 else 0,
+            ### Mean of the actual scores of COMPLETED tasks (0.0 when there are none,
+            ### so no division by zero). Previously this was completed/max(completed,1),
+            ### which incorrectly returned 1.0 whenever any task had completed.
+            "avg_score": completed_score_sum / completed if completed > 0 else 0.0,
         }

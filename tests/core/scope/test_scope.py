@@ -452,3 +452,78 @@ def test_confirm_scope_returns_false_without_tty(monkeypatch):
 
     monkeypatch.setattr(display.sys, "stdin", _NoTTY())
     assert display.confirm_scope("1.2.3.4", "shell", {"command": "nmap 1.2.3.4"}) is False
+
+
+# --------------------------------------------------------------------------- #
+# #7: avg_score + iteration-limit semantics
+# --------------------------------------------------------------------------- #
+def test_avg_score_is_mean_of_completed_scores():
+    from exodus.core.models.plan import Plan, Task, TaskStatus
+
+    plan = Plan(goal="g", tasks=[
+        Task(id="t1", description="d", status=TaskStatus.COMPLETED, score=0.8),
+        Task(id="t2", description="d", status=TaskStatus.COMPLETED, score=0.4),
+        Task(id="t3", description="d", status=TaskStatus.FAILED, score=0.0),
+        Task(id="t4", description="d", status=TaskStatus.PENDING),
+    ])
+    summary = plan.get_progress_summary()
+    assert summary["completed"] == 2
+    assert abs(summary["avg_score"] - 0.6) < 1e-9   # real mean, not 1.0
+    assert summary["avg_score"] != 1
+
+
+def test_avg_score_no_completed_tasks_is_zero_no_crash():
+    from exodus.core.models.plan import Plan, Task, TaskStatus
+
+    assert Plan(goal="g").get_progress_summary()["avg_score"] == 0.0
+    all_zero = Plan(goal="g", tasks=[
+        Task(id="z", description="d", status=TaskStatus.COMPLETED, score=0.0)
+    ])
+    assert all_zero.get_progress_summary()["avg_score"] == 0.0
+
+
+@pytest.mark.asyncio
+async def test_chat_loop_stops_at_max_iterations(monkeypatch):
+    from exodus.agent_engine import AgentEngine
+    from exodus.core.memory.local_json_memory import LocalJsonMemoryManager
+    from exodus.settings import settings
+
+    monkeypatch.setitem(settings._config.setdefault("agent", {}), "max_iterations", 3)
+    _PROBE_CALLS["n"] = 0
+    args = json.dumps({"target": "10.10.10.5"})  # in scope -> always executes
+    ### single-entry script -> provider always returns a tool call (never finishes)
+    provider = FakeProvider(scripts=[("", [_FakeToolCall("probe", args)])])
+    engine = AgentEngine(
+        provider, LocalJsonMemoryManager(), _tool_executor_with_probe(), _agent_def_probe()
+    )
+
+    _ = [e async for e in engine.run_loop("loop forever")]
+    ### chat budget is per user message: exactly max_iterations cycles, then stop.
+    assert _PROBE_CALLS["n"] == 3
+
+
+@pytest.mark.asyncio
+async def test_auto_per_task_limit_uses_dedicated_key(monkeypatch, tmp_path):
+    from exodus.engines.automated.engine import AutomatedAgentEngine
+    from exodus.core.memory.local_json_memory import LocalJsonMemoryManager
+    from exodus.settings import settings
+
+    agent_cfg = settings._config.setdefault("agent", {})
+    ### legacy says 99, dedicated says 2 -> the dedicated key must win (bounded run)
+    monkeypatch.setitem(agent_cfg, "max_iterations", 99)
+    monkeypatch.setitem(agent_cfg.setdefault("automated", {}), "max_iterations_per_task", 2)
+
+    plan_json = json.dumps({"goal": "scan", "context": "", "tasks": [
+        {"id": "task_1", "description": "scan", "success_criteria": "ok",
+         "dependencies": [], "max_attempts": 3}]})
+    args = json.dumps({"target": "10.10.10.5"})  # in scope -> executes, never completes
+    _PROBE_CALLS["n"] = 0
+    provider = FakeProvider(scripts=[("", [_FakeToolCall("probe", args)])], plan_json=plan_json)
+    engine = AutomatedAgentEngine(
+        provider, LocalJsonMemoryManager(), _tool_executor_with_probe(),
+        _agent_def_probe(), checkpoint_dir=tmp_path,
+    )
+
+    _ = [e async for e in engine.run_automated(objective="scan", session_id="lim")]
+    ### Bounded by per-task=2 (~3 executions); legacy 99 would run ~100 times.
+    assert 2 <= _PROBE_CALLS["n"] <= 5

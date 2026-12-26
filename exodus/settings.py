@@ -9,6 +9,18 @@ from typing import Any, Dict
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+### --- Centralized iteration-budget defaults ---------------------------------
+### These are two DIFFERENT limits (not the same thing):
+###  * DEFAULT_MAX_ITERATIONS: general/interactive loop budget — the max number of
+###    LLM<->tool cycles spent on ONE user message (AgentEngine.run_loop, where
+###    loop_count is reset per user query). Config key: `agent.max_iterations`.
+###  * DEFAULT_MAX_ITERATIONS_PER_TASK: automated engine budget — the max number of
+###    cycles spent on ONE plan task (loop_count is reset per task). Config key:
+###    `agent.automated.max_iterations_per_task` (falls back to `agent.max_iterations`
+###    for backward compatibility, then to this default).
+DEFAULT_MAX_ITERATIONS = 100
+DEFAULT_MAX_ITERATIONS_PER_TASK = 50
+
 ### Priority: CWD > Package Root (for dev/editable installs)
 HOME_SETTINGS = Path.home() / ".exodus" / "settings.toml"
 CWD_SETTINGS = Path.cwd() / "settings.toml"

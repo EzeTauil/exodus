@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional
 
 from exodus.core.models.llm import LLMConfig
 from exodus.logs import logger
-from exodus.settings import settings
+from exodus.settings import DEFAULT_MAX_ITERATIONS, settings
 
 
 @dataclass
@@ -115,7 +115,7 @@ class AgentDefinition:
         known_keys = {"name", "description", "system_prompt", "tools", "llm", "handoffs"}
 
         config = {
-            "max_iterations": settings.get("agent.max_iterations", 10),
+            "max_iterations": settings.get("agent.max_iterations", DEFAULT_MAX_ITERATIONS),
             "execution_mode": settings.get("agent.execution_mode", "docker"),
         }
 

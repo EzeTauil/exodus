@@ -10,7 +10,7 @@ from exodus.core.registries import agent_registry
 from exodus.core.scope import ScopeViolation
 from exodus.core.tools.tool_executor import ToolExecutor
 from exodus.logs import logger
-from exodus.settings import settings
+from exodus.settings import DEFAULT_MAX_ITERATIONS, settings
 
 
 class AgentEngine:
@@ -179,7 +179,13 @@ class AgentEngine:
                 Message(role="user", content=user_input, timestamp=datetime.now())
             )
 
-        while self.loop_count < settings.get("agent.max_iterations", 100):
+        ### General/interactive loop budget: max LLM<->tool cycles for THIS user
+        ### message (loop_count is reset per user query by the CLI).
+        max_iterations = settings.get("agent.max_iterations", DEFAULT_MAX_ITERATIONS)
+        ### Why the loop ends. Assume exhaustion unless we break out on a final answer.
+        stop_reason = "MAX_ITERATIONS"
+
+        while self.loop_count < max_iterations:
             ### Check and compress context if needed
             await self._check_and_compress_context()
 
@@ -398,8 +404,20 @@ class AgentEngine:
                         agent_name=self.agent_definition.name,
                     )
                 )
+                stop_reason = "COMPLETED"
                 break
 
             self.loop_count += 1
 
-        ### No handoff occurred, normal completion
+        ### No handoff occurred (handoff returns earlier). Record WHY we stopped:
+        ### COMPLETED = produced a final answer; MAX_ITERATIONS = exhausted the budget.
+        if stop_reason == "MAX_ITERATIONS":
+            logger.warning(
+                f"run_loop stopped: reason=MAX_ITERATIONS "
+                f"(reached {max_iterations} iterations for agent '{self.agent_definition.name}')"
+            )
+        else:
+            logger.info(
+                f"run_loop stopped: reason={stop_reason} "
+                f"(agent '{self.agent_definition.name}')"
+            )

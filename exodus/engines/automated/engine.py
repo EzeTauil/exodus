@@ -16,7 +16,7 @@ from exodus.engines.automated.evaluator import Evaluator
 from exodus.engines.automated.planner import Planner
 from exodus.engines.automated.prompts import build_task_prompt
 from exodus.logs import logger
-from exodus.settings import settings
+from exodus.settings import DEFAULT_MAX_ITERATIONS_PER_TASK, settings
 
 
 class AutomatedAgentEngine(AgentEngine):
@@ -170,10 +170,19 @@ class AutomatedAgentEngine(AgentEngine):
 
         ### Main execution loop
         current_task_tool_results = []  ### Track tool results for evaluation
-        max_iterations_per_task = settings.get("agent.max_iterations", 50)
+        ### Per-TASK budget (loop_count is reset per task). Dedicated key, falling back
+        ### to the legacy `agent.max_iterations` for backward compatibility, then to the
+        ### centralized default. This is distinct from the chat loop's `agent.max_iterations`.
+        max_iterations_per_task = settings.get(
+            "agent.automated.max_iterations_per_task",
+            settings.get("agent.max_iterations", DEFAULT_MAX_ITERATIONS_PER_TASK),
+        )
         logger.debug(
             f"=== AutomatedEngine: max_iterations_per_task = {max_iterations_per_task} ==="
         )
+
+        ### Why the run ended; set at each exit, logged once at the end.
+        stop_reason = None
 
         while self.loop_count < max_iterations_per_task:
             ### Increment iteration counter at the start of each loop
@@ -202,6 +211,7 @@ class AutomatedAgentEngine(AgentEngine):
                     yield AutomatedEvent(
                         event_type="escalation_requested", data={"reason": reflection.reasoning}
                     )
+                    stop_reason = "ESCALATED"
                     break
 
                 elif reflection.action == ReflectionAction.COMPLETE:
@@ -266,6 +276,7 @@ class AutomatedAgentEngine(AgentEngine):
                     logger.info(f"Avg score: {progress['avg_score']:.2f}")
 
                     yield AutomatedEvent(event_type="plan_completed", data={"progress": progress})
+                    stop_reason = "COMPLETED"
                     break
 
                 ### Start new task
@@ -586,6 +597,7 @@ class AutomatedAgentEngine(AgentEngine):
                                     event_type="escalation_requested",
                                     data={"reason": reflection.reasoning},
                                 )
+                                stop_reason = "ESCALATED"
                                 break
 
                             elif reflection.action == ReflectionAction.COMPLETE:
@@ -636,70 +648,78 @@ class AutomatedAgentEngine(AgentEngine):
                         self.iterations_since_reflection = 0
                         continue
 
-        ### Handle max iterations reached
-        logger.warning("=== MAX ITERATIONS REACHED ===")
+        ### We only reach here after the while loop. If no exit set a stop_reason, the
+        ### loop condition failed -> we exhausted the per-task iteration budget. Only in
+        ### that case do we run the "max iterations" handling (previously this ran even
+        ### after a normal completion/escalation, which was misleading).
+        if stop_reason is None:
+            stop_reason = "MAX_ITERATIONS"
+            logger.warning("=== MAX ITERATIONS REACHED ===")
 
-        ### Check if there's an active task and evaluate it
-        current_task = self.plan.get_current_task()
-        if current_task:
-            logger.info(f"Evaluating incomplete task {current_task.id} before stopping")
+            ### Check if there's an active task and evaluate it
+            current_task = self.plan.get_current_task()
+            if current_task:
+                logger.info(f"Evaluating incomplete task {current_task.id} before stopping")
 
-            ### Get last agent response from memory
-            last_messages = self.memory_manager.get_llm_context()[-3:]
-            last_response = ""
-            for msg in reversed(last_messages):
-                if isinstance(msg, dict) and msg.get("role") == "assistant":
-                    last_response = msg.get("content", "")
-                    break
+                ### Get last agent response from memory
+                last_messages = self.memory_manager.get_llm_context()[-3:]
+                last_response = ""
+                for msg in reversed(last_messages):
+                    if isinstance(msg, dict) and msg.get("role") == "assistant":
+                        last_response = msg.get("content", "")
+                        break
 
-            ### Evaluate task one last time
-            evaluation = await self.evaluator.evaluate_task_completion(
-                current_task, last_response, current_task_tool_results
-            )
-
-            if evaluation and (evaluation.is_completed or evaluation.is_failed):
-                ### Task finished
-                current_task.status = (
-                    TaskStatus.COMPLETED if evaluation.is_completed else TaskStatus.FAILED
-                )
-                current_task.result = evaluation.result
-                current_task.observations = evaluation.observations
-                current_task.score = evaluation.score
-                current_task.completed_at = datetime.now()
-                self.plan.current_task_id = None
-
-                logger.info(
-                    f"Task {current_task.id} evaluated as {'COMPLETED' if evaluation.is_completed else 'FAILED'}"
+                ### Evaluate task one last time
+                evaluation = await self.evaluator.evaluate_task_completion(
+                    current_task, last_response, current_task_tool_results
                 )
 
-                yield AutomatedEvent(
-                    event_type="task_completed" if evaluation.is_completed else "task_failed",
-                    data={
-                        "task_id": current_task.id,
-                        "result": evaluation.result,
-                        "observations": evaluation.observations,
-                        "score": evaluation.score if evaluation.is_completed else 0.0,
-                    },
-                )
-            else:
-                ### Task still in progress - mark as incomplete
-                logger.warning(f"Task {current_task.id} incomplete at max iterations")
-                yield AutomatedEvent(
-                    event_type="max_iterations_reached",
-                    data={
-                        "task_id": current_task.id,
-                        "description": current_task.description,
-                        "iterations": self.loop_count,
-                    },
-                )
+                if evaluation and (evaluation.is_completed or evaluation.is_failed):
+                    ### Task finished
+                    current_task.status = (
+                        TaskStatus.COMPLETED if evaluation.is_completed else TaskStatus.FAILED
+                    )
+                    current_task.result = evaluation.result
+                    current_task.observations = evaluation.observations
+                    current_task.score = evaluation.score
+                    current_task.completed_at = datetime.now()
+                    self.plan.current_task_id = None
+
+                    logger.info(
+                        f"Task {current_task.id} evaluated as {'COMPLETED' if evaluation.is_completed else 'FAILED'}"
+                    )
+
+                    yield AutomatedEvent(
+                        event_type="task_completed" if evaluation.is_completed else "task_failed",
+                        data={
+                            "task_id": current_task.id,
+                            "result": evaluation.result,
+                            "observations": evaluation.observations,
+                            "score": evaluation.score if evaluation.is_completed else 0.0,
+                        },
+                    )
+                else:
+                    ### Task still in progress - mark as incomplete
+                    logger.warning(f"Task {current_task.id} incomplete at max iterations")
+                    yield AutomatedEvent(
+                        event_type="max_iterations_reached",
+                        data={
+                            "task_id": current_task.id,
+                            "description": current_task.description,
+                            "iterations": self.loop_count,
+                        },
+                    )
 
         ### Save final checkpoint
         self.checkpoint_manager.save(self.plan, session_id)
 
-        ### Show final progress
+        ### Show final progress + WHY we stopped
+        ### (COMPLETED / MAX_ITERATIONS / ESCALATED; scope blocks return earlier).
         progress = self.plan.get_progress_summary()
         logger.info(
-            f"Final state: {progress['completed']}/{progress['total_tasks']} completed, {progress['failed']} failed"
+            f"Automated run stopped: reason={stop_reason} | "
+            f"{progress['completed']}/{progress['total_tasks']} completed, "
+            f"{progress['failed']} failed, avg_score={progress['avg_score']:.2f}"
         )
 
         logger.debug("=== AUTOMATED EXECUTION ENDED ===")

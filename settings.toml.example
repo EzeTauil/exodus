@@ -16,7 +16,10 @@ api_key = "<YOUR_API_KEY>"
 
 [agent]
 default_agent = "triage_agent"
-max_iterations = 10
+# General / interactive loop budget: max LLM<->tool cycles spent on ONE user message
+# (chat mode; counter resets per user query). Default if unset: 100.
+# NOTE: this is NOT the automated per-task budget (see [agent.automated] below).
+max_iterations = 100
 # Execution mode for agent tools.
 #   "docker" (default) -> commands run inside an isolated container (recommended).
 #   "local"            -> commands run DIRECTLY ON THE HOST with no isolation.
@@ -33,6 +36,16 @@ execution_mode = "docker"
 # parrotsec/security:7.0) won't run EXODUS Python tools since they lack the daemon.
 default_image = "exodus-security-executor:latest"
 default_image_name = "exodus_container"
+
+[agent.automated]
+# Automated engine (exodus auto). These limits are SEPARATE from agent.max_iterations.
+# max_iterations_per_task: max LLM<->tool cycles spent on ONE plan task (counter resets
+#   per task). If unset, falls back to agent.max_iterations, then to 50.
+max_iterations_per_task = 50
+# reflection_iteration_interval = 75   # reflect every N iterations (stuck protection)
+# reflection_task_interval = 3         # reflect every N completed tasks
+# allow_replanning = true
+# min_task_score = 0.3
 
 [scope]
 # Scope enforcement (allow-list) validated IN CODE before every tool execution.

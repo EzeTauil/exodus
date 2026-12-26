@@ -16,7 +16,7 @@ from exodus.core.providers.litellm import LitellmProvider
 from exodus.core.registries import agent_registry, tool_registry
 from exodus.core.tools.tool_executor import ToolExecutor
 from exodus.logs import logger
-from exodus.settings import settings
+from exodus.settings import DEFAULT_MAX_ITERATIONS, settings
 
 
 def _create_fallback_agent() -> AgentDefinition:
@@ -29,7 +29,10 @@ When users ask you to perform tasks, use the available tools when appropriate.
 Be concise, clear, and helpful in your responses.
 Always explain what you're doing when using tools.""",
         tools=[],  # Will be populated from settings/CLI args
-        config={"max_iterations": settings.get("agent.max_iterations", 10), "verbose": False},
+        config={
+            "max_iterations": settings.get("agent.max_iterations", DEFAULT_MAX_ITERATIONS),
+            "verbose": False,
+        },
     )
 
 
