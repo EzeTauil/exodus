@@ -116,7 +116,7 @@ class AgentDefinition:
 
         config = {
             "max_iterations": settings.get("agent.max_iterations", 10),
-            "execution_mode": settings.get("agent.execution_mode", "local"),
+            "execution_mode": settings.get("agent.execution_mode", "docker"),
         }
 
         config.update({k: v for k, v in agent_data.items() if k not in known_keys})

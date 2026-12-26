@@ -8,7 +8,7 @@ import sys
 
 DEFAULT_API_KEY = '"AIzaSyD0Zu6YJBq4yDFyD6YJYJYJYJYJYJYJYJY"'
 DEFAULT_MODEL = '"gemini/gemini-2.5-flash"'
-DEFAULT_EXECUTION_MODE = '"local"'
+DEFAULT_EXECUTION_MODE = '"docker"'
 
 ### Installer styles ###
 
@@ -207,21 +207,24 @@ def configure_exodus_settings(project_root: str):
     print_step("Configuring execution mode")
     print_info("With execution mode you can configure the default execution mode for your agents.")
     print_info(
-        "By default EXODUS uses local execution mode. It means that your agents will execute the tools in your local environment."
+        "By default EXODUS uses docker execution mode. It means that your agents will execute the tools in an isolated Docker container."
     )
     print_info(
-        "You can also use docker execution mode. It means that your agents will execute the tools in a Docker container."
+        "You can also use local execution mode. WARNING: it runs commands directly on your host with NO isolation."
     )
 
     execution_mode = input(
-        f"{Colors.BOLD}{Colors.OKBLUE}[?] Enter your execution mode (local/docker): {Colors.ENDC}"
+        f"{Colors.BOLD}{Colors.OKBLUE}[?] Enter your execution mode (docker/local) [docker]: {Colors.ENDC}"
     ).strip()
     if execution_mode == "local":
         settings_content = settings_content.replace(DEFAULT_EXECUTION_MODE, '"local"')
+        print_error(
+            "Selected 'local' execution: commands will run on your host WITHOUT isolation."
+        )
     elif execution_mode == "docker":
         settings_content = settings_content.replace(DEFAULT_EXECUTION_MODE, '"docker"')
     else:
-        print_error(f"Invalid execution mode: {execution_mode}; using local execution mode")
+        print_info(f"Invalid or empty execution mode: '{execution_mode}'; using docker (default)")
 
     ### Writing the settings file
     with open(target_settings, "w") as f:

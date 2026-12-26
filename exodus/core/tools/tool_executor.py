@@ -1,3 +1,5 @@
+import sys
+
 from exodus.core.registries import tool_registry
 from exodus.core.tools.drivers.docker_executor_driver import DockerExecutorDriver
 from exodus.core.tools.drivers.local_executor_driver import LocalExecutorDriver
@@ -6,15 +8,35 @@ from exodus.settings import settings
 
 class ToolExecutor:
     def __init__(self):
-        self.execution_mode = settings.get("agent.execution_mode", "local")
+        ### Default execution mode is "docker" (isolated). "local" must be chosen explicitly.
+        self.execution_mode = settings.get("agent.execution_mode", "docker")
         self.tool_registry = tool_registry
 
         if self.execution_mode in ["local", "python"]:
+            self._warn_local_execution()
             self.driver = LocalExecutorDriver()
         elif self.execution_mode == "docker":
             self.driver = DockerExecutorDriver()
         else:
             raise ValueError(f"Invalid execution mode: {self.execution_mode}")
+
+    @staticmethod
+    def _warn_local_execution() -> None:
+        """Print a loud, level-independent warning when running without isolation.
+
+        Uses stderr directly (not the logger) so the warning is visible even when
+        the logging level hides WARNING messages (default logging.level is ERROR).
+        """
+        banner = (
+            "\n"
+            "!!! ======================================================================= !!!\n"
+            "!!!  WARNING: EXODUS execution_mode = 'local' (NO ISOLATION)                 !!!\n"
+            "!!!  Offensive commands run DIRECTLY ON THIS HOST, with your user,           !!!\n"
+            "!!!  your network and your credentials. There is NO sandbox.                 !!!\n"
+            "!!!  Use execution_mode = 'docker' for isolated execution.                   !!!\n"
+            "!!! ======================================================================= !!!\n"
+        )
+        print(banner, file=sys.stderr, flush=True)
 
     async def execute(self, tool_name: str, tool_args: dict):
         try:

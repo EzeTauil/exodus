@@ -15,10 +15,21 @@ api_key = "AIzaSyD0Zu6YJBq4yDFyD6YJYJYJYJYJYJYJYJY"
 [agent]
 default_agent = "triage_agent"
 max_iterations = 10
-execution_mode = "local"
+# Execution mode for agent tools.
+#   "docker" (default) -> commands run inside an isolated container (recommended).
+#   "local"            -> commands run DIRECTLY ON THE HOST with no isolation.
+#                         Only set this if you understand the risk; EXODUS will
+#                         print a loud warning at startup when 'local' is used.
+execution_mode = "docker"
 
 [agent.execution.docker]
-default_image = "parrotsec/security:7.0"
+# Default image is the EXODUS executor image, which ships exodus + the tool
+# daemon + tmux inside it, so that Python-based tools (e.g. the `shell` tool)
+# work in docker mode. You MUST build it first from its Dockerfile:
+#   docker build -t exodus-security-executor -f docker/exodus_security_executor/Dockerfile .
+# You can point this at any other image, but plain base images (e.g.
+# parrotsec/security:7.0) won't run EXODUS Python tools since they lack the daemon.
+default_image = "exodus-security-executor:latest"
 default_image_name = "exodus_container"
 
 [agent.memory.local]
