@@ -53,6 +53,26 @@ class AgentEngine:
 
         return tools
 
+    @staticmethod
+    def _adjust_compress_boundary(messages, num_to_compress):
+        """Move the compression boundary forward so it never falls in the middle of a
+        tool_call/tool group.
+
+        A group is an assistant message carrying ``tool_calls`` followed by N
+        ``role="tool"`` replies (one per tool_call_id). If the boundary landed between
+        the assistant and some of its tool replies, the KEPT side would start with
+        orphan ``role="tool"`` messages (their assistant summarized away) and the next
+        API call would 400. Advancing past any leading ``tool`` messages pushes the
+        whole split group into the summarized side, keeping both sides valid.
+
+        Only ever increases the index, and never past ``len(messages)`` (defensive:
+        if every remaining message were a tool reply).
+        """
+        total = len(messages)
+        while num_to_compress < total and messages[num_to_compress].role == "tool":
+            num_to_compress += 1
+        return num_to_compress
+
     async def _check_and_compress_context(self):
         """
         Checks if the current context exceeds a threshold and performs recursive compression.
@@ -83,6 +103,10 @@ class AgentEngine:
         if num_to_compress < 2:
             logger.warning("Not enough messages to compress effectively.")
             return
+
+        ### Never split a tool_call/tool group: push the boundary forward so the KEPT
+        ### side never starts with orphan role="tool" messages (which would 400).
+        num_to_compress = self._adjust_compress_boundary(messages, num_to_compress)
 
         messages_to_summarize = messages[:num_to_compress]
         remaining_messages = messages[num_to_compress:]

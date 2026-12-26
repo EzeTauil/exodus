@@ -642,3 +642,121 @@ async def test_schema_mismatch_returns_clear_error():
 
     assert _PROBE_CALLS["n"] == 0
     assert results and "do not match its schema" in results[0].result
+
+
+# --------------------------------------------------------------------------- #
+# #5: context compression must not split tool_call/tool groups
+# --------------------------------------------------------------------------- #
+from datetime import datetime as _dt  # noqa: E402
+from exodus.agent_engine import AgentEngine as _AE  # noqa: E402
+from exodus.core.models.memory import Message as _Msg  # noqa: E402
+
+
+def _msg(role, content="x", tool_calls=None, tool_call_id=None):
+    return _Msg(role=role, content=content, timestamp=_dt.now(),
+                tool_calls=tool_calls, tool_call_id=tool_call_id)
+
+
+def _valid_pairing(msgs):
+    """Every role=tool must have a preceding assistant whose tool_calls include its id."""
+    seen = set()
+    for m in msgs:
+        if m.role == "assistant" and m.tool_calls:
+            for tc in m.tool_calls:
+                seen.add(getattr(tc, "id", None))
+        if m.role == "tool" and m.tool_call_id not in seen:
+            return False
+    return True
+
+
+def test_adjust_boundary_never_splits_tool_group():
+    adj = _AE._adjust_compress_boundary
+    g = [_msg("user"), _msg("assistant"),
+         _msg("assistant", tool_calls=[_FakeToolCall("probe", "{}", "a"),
+                                       _FakeToolCall("probe", "{}", "b")]),
+         _msg("tool", tool_call_id="a"), _msg("tool", tool_call_id="b"),
+         _msg("user"), _msg("assistant")]
+    assert adj(g, 3) == 5   # boundary mid-group -> past all tools
+    assert adj(g, 4) == 5   # several tools per assistant -> not split
+    assert adj(g, 2) == 2   # on the assistant -> group kept whole, unchanged
+    assert adj(g, 5) == 5   # on a user -> unchanged
+
+
+def test_adjust_boundary_caps_at_len():
+    adj = _AE._adjust_compress_boundary
+    allt = [_msg("assistant", tool_calls=[_FakeToolCall("p", "{}", "x")]),
+            _msg("tool", tool_call_id="x"), _msg("tool", tool_call_id="x")]
+    assert adj(allt, 1) == 3  # all remaining are tool -> capped at len
+
+
+@pytest.mark.asyncio
+async def test_compression_keeps_pairing_and_reduces_tokens():
+    from exodus.core.memory.local_json_memory import LocalJsonMemoryManager
+
+    class CompProvider(LLMProvider):
+        def __init__(self):
+            super().__init__(LLMConfig(api_key="x", model="fake/model"))
+
+        async def generate(self, messages, tools_schema=None, output_schema=None, **kw):
+            return _CompResp("SHORT SUMMARY")
+
+        async def generate_stream(self, *a, **k):
+            return
+            yield
+
+        def rebuild_response(self, chunks):
+            return _CompResp("")
+
+        def count_tokens(self, messages):
+            return sum(len(str(m.get("content") or "")) for m in messages)
+
+        async def close(self):
+            pass
+
+    ### len=10 -> int(0.6*10)=6 lands on a role=tool (idx6) -> must advance to 8
+    hist = [_msg("user", "task " + str(i) * 10) for i in range(5)]
+    hist.append(_msg("assistant", "calling",
+                     tool_calls=[_FakeToolCall("probe", "{}", "t1"),
+                                 _FakeToolCall("probe", "{}", "t2")]))
+    hist.append(_msg("tool", "res one " * 5, tool_call_id="t1"))
+    hist.append(_msg("tool", "res two " * 5, tool_call_id="t2"))
+    hist.append(_msg("assistant", "final " * 5))
+    hist.append(_msg("user", "thanks " * 5))
+    assert len(hist) == 10 and int(len(hist) * 0.6) == 6
+
+    mem = LocalJsonMemoryManager()
+    mem.replace_memory(hist)
+    agent = AgentDefinition(
+        name="a", description="t", system_prompt="s", tools=[],
+        config={"max_iterations": 10},
+        llm_config=LLMConfig(api_key="x", model="fake/model", max_context_tokens=1),
+        handoffs=[],
+    )
+    prov = CompProvider()
+    before = prov.count_tokens([m.to_openai_format() for m in mem.get_memory()])
+    engine = _AE(prov, mem, _tool_executor_with_probe(), agent)
+    await engine._check_and_compress_context()
+
+    new = mem.get_memory()
+    after = prov.count_tokens([m.to_openai_format() for m in new])
+    assert len(new) < len(hist)                 # compression ran
+    assert new[0].role == "assistant"           # the summary
+    assert all(m.role != "tool" for m in new[:1]) and new[1].role != "tool"
+    assert _valid_pairing(new)                  # no orphan tool
+    assert {m.tool_call_id for m in new if m.role == "tool"} == set()  # split group summarized whole
+    assert after < before                       # tokens reduced
+
+
+class _CompResp(LLMProviderResponse):
+    def __init__(self, content):
+        super().__init__(response=None)
+        self._c = content
+
+    def get_content(self):
+        return self._c
+
+    def is_tool_call(self):
+        return False
+
+    def get_tool_calls(self):
+        return None
