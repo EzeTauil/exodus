@@ -69,7 +69,15 @@ class ExodusExecutor:
         self._socket.bind(str(self._socket_address))
         self._socket.listen(10)
 
-        self._socket_address.chmod(666)
+        ### Restrict the socket to its owner only (owner read/write, no group/other).
+        ### NOTE: 0o600 is octal. The previous value chmod(666) was DECIMAL (= 0o1232),
+        ### which left broken, world-writable permissions on a socket that executes tools.
+        ### FUTURE: if the daemon is ever shared across users, bind-mounted to the host,
+        ### or exposed over TCP, add per-session token auth between client and daemon
+        ### (client sends a non-hardcoded token in the message; daemon validates it).
+        ### Not added now: in the shipped docker flow client and daemon run as the same
+        ### user inside the container, so 0o600 already enforces same-uid access.
+        self._socket_address.chmod(0o600)
         self.logger.info(f"Socket created on: {self._socket_address}")
 
     def _process_message(self, message: Dict[str, Any]) -> Dict[str, Any]:
