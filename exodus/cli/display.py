@@ -2,6 +2,7 @@
 Display utilities for the Exodus CLI using Rich library.
 """
 
+import sys
 from contextlib import contextmanager
 from typing import Any, Dict, Optional
 
@@ -13,6 +14,40 @@ from rich.table import Table
 from rich.text import Text
 
 console = Console()
+
+
+def confirm_scope(target: str, tool_name: str, tool_args: Optional[Dict[str, Any]] = None) -> bool:
+    """Ask the operator to authorize an out-of-scope target (interactive chat only).
+
+    Returns True only on an explicit yes from a terminal. If there is no interactive
+    TTY (piped input, CI, no stdin), returns False WITHOUT prompting so nothing hangs
+    waiting for input — the caller then falls back to BLOCKED.
+    """
+    if not (sys.stdin and sys.stdin.isatty()):
+        return False
+
+    command = ""
+    if tool_args:
+        command = str(tool_args.get("command") or tool_args.get("args") or tool_args)
+
+    console.print(
+        Panel(
+            f"[bold]Out-of-scope target:[/bold] [yellow]{target}[/yellow]\n"
+            f"[dim]Requested by tool:[/dim] {tool_name}\n"
+            f"[dim]Command/args:[/dim] {command}",
+            title="[red]Scope approval required[/red]",
+            border_style="red",
+        )
+    )
+    try:
+        answer = console.input(
+            f"[bold]Authorize target [yellow]{target}[/yellow] for THIS session? [y/N]: [/bold]"
+        )
+    except (EOFError, KeyboardInterrupt):
+        console.print("[dim]No input — blocking.[/dim]")
+        return False
+
+    return answer.strip().lower() in ("y", "yes")
 
 
 def print_banner(

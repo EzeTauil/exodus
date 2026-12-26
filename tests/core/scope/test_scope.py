@@ -320,3 +320,135 @@ async def test_auto_escalates_out_of_scope(tmp_path):
     assert not [e for e in events if isinstance(e, ToolResultEvent)]
     ### Checkpoint was saved for resume.
     assert (tmp_path / "plan_neg_test.json").exists()
+
+
+# --------------------------------------------------------------------------- #
+# #2b: interactive approval in chat
+# --------------------------------------------------------------------------- #
+from exodus.core.decorators import tool as _tool_dec  # noqa: E402
+
+_PROBE_CALLS = {"n": 0}
+
+
+@_tool_dec(name="probe", type="python", description="test probe tool")
+def _probe(target: str) -> str:
+    _PROBE_CALLS["n"] += 1
+    return f"probed {target}"
+
+
+def _tool_executor_with_probe():
+    from exodus.core.registries import tool_registry
+    from exodus.core.tools.tool_executor import ToolExecutor
+    from exodus.settings import settings
+
+    settings._config.setdefault("agent", {})["execution_mode"] = "local"
+    tool_registry.register_tool("probe", _probe)
+    ex = ToolExecutor()
+    ex.scope = Scope(allow=["10.10.10.0/24"])
+    return ex
+
+
+def _agent_def_probe():
+    return AgentDefinition(
+        name="recon_agent",
+        description="test",
+        system_prompt="You are a test agent.",
+        tools=["probe"],
+        config={"max_iterations": 10},
+        llm_config=LLMConfig(api_key="x", model="fake/model", max_context_tokens=None),
+        handoffs=[],
+    )
+
+
+@pytest.mark.asyncio
+async def test_chat_approval_yes_executes_once():
+    from exodus.agent_engine import AgentEngine
+    from exodus.core.memory.local_json_memory import LocalJsonMemoryManager
+
+    _PROBE_CALLS["n"] = 0
+    asked = {"n": 0}
+
+    def approve(target, name, args):
+        asked["n"] += 1
+        return True
+
+    args = json.dumps({"target": "8.8.8.8"})
+    provider = FakeProvider(scripts=[("", [_FakeToolCall("probe", args)]), ("done", None)])
+    tx = _tool_executor_with_probe()
+    engine = AgentEngine(
+        provider, LocalJsonMemoryManager(), tx, _agent_def_probe(), approval_callback=approve
+    )
+
+    events = [e async for e in engine.run_loop("probe 8.8.8.8")]
+    results = [e for e in events if isinstance(e, ToolResultEvent)]
+
+    assert asked["n"] == 1                       # asked once
+    assert _PROBE_CALLS["n"] == 1                 # executed exactly once (no double run)
+    assert results and "probed 8.8.8.8" in results[0].result
+    assert tx.scope.is_in_scope("8.8.8.8") is True  # added to session scope
+
+
+@pytest.mark.asyncio
+async def test_chat_approval_no_blocks():
+    from exodus.agent_engine import AgentEngine
+    from exodus.core.memory.local_json_memory import LocalJsonMemoryManager
+
+    _PROBE_CALLS["n"] = 0
+
+    def deny(target, name, args):
+        return False
+
+    args = json.dumps({"target": "8.8.8.8"})
+    provider = FakeProvider(scripts=[("", [_FakeToolCall("probe", args)]), ("done", None)])
+    engine = AgentEngine(
+        provider, LocalJsonMemoryManager(), _tool_executor_with_probe(),
+        _agent_def_probe(), approval_callback=deny,
+    )
+
+    events = [e async for e in engine.run_loop("probe 8.8.8.8")]
+    results = [e for e in events if isinstance(e, ToolResultEvent)]
+
+    assert _PROBE_CALLS["n"] == 0                 # never executed
+    assert results and "BLOCKED" in results[0].result
+
+
+@pytest.mark.asyncio
+async def test_chat_approved_target_not_reprompted():
+    from exodus.agent_engine import AgentEngine
+    from exodus.core.memory.local_json_memory import LocalJsonMemoryManager
+
+    _PROBE_CALLS["n"] = 0
+    asked = {"n": 0}
+
+    def approve(target, name, args):
+        asked["n"] += 1
+        return True
+
+    args = json.dumps({"target": "8.8.8.8"})
+    provider = FakeProvider(
+        scripts=[
+            ("", [_FakeToolCall("probe", args, "c1")]),  # out-of-scope -> prompt + approve
+            ("", [_FakeToolCall("probe", args, "c2")]),  # same target -> already in scope
+            ("done", None),
+        ]
+    )
+    engine = AgentEngine(
+        provider, LocalJsonMemoryManager(), _tool_executor_with_probe(),
+        _agent_def_probe(), approval_callback=approve,
+    )
+
+    _ = [e async for e in engine.run_loop("probe twice")]
+
+    assert asked["n"] == 1        # prompted only on the first occurrence
+    assert _PROBE_CALLS["n"] == 2  # both calls executed
+
+
+def test_confirm_scope_returns_false_without_tty(monkeypatch):
+    from exodus.cli import display
+
+    class _NoTTY:
+        def isatty(self):
+            return False
+
+    monkeypatch.setattr(display.sys, "stdin", _NoTTY())
+    assert display.confirm_scope("1.2.3.4", "shell", {"command": "nmap 1.2.3.4"}) is False

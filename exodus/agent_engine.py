@@ -21,12 +21,17 @@ class AgentEngine:
         tool_executor: ToolExecutor,
         agent_definition: AgentDefinition,
         initial_loop_count: int = 0,
+        approval_callback=None,
     ):
         logger.info(f"Using settings file: {settings.settings_file_path()}")
         self.llm_provider = llm_provider
         self.memory_manager = memory_manager
         self.tool_executor = tool_executor
         self.agent_definition = agent_definition
+        ### Optional callback (target, tool_name, tool_args) -> bool used ONLY in
+        ### interactive chat to ask the operator whether to authorize an out-of-scope
+        ### target. None (e.g. automated mode) means "no approval" -> block.
+        self.approval_callback = approval_callback
         self.tools_schema = self._build_tools_schema()
         self.handoff_tools_schema = self._build_handoff_tools()
         ### Combine regular tools and handoff tools
@@ -277,30 +282,93 @@ class AgentEngine:
 
                         logger.debug(f"Tool {function_name} executed successfully")
                     except ScopeViolation as sv:
-                        ### Out-of-scope target: block (don't execute), tell the agent.
-                        ### The interactive y/n approval flow is #2b; for now we return a
-                        ### BLOCKED tool result and keep the session alive.
-                        blocked_msg = (
-                            f"BLOCKED: target '{sv.target}' is out of scope. "
-                            f"The command was NOT executed. Ask the operator to authorize "
-                            f"this target before retrying, or work on an in-scope target."
-                        )
-                        logger.warning(
-                            f"Tool '{function_name}' blocked by scope: {sv.target}"
-                        )
-                        yield ToolResultEvent(
-                            tool_name=function_name, tool_args=function_args, result=blocked_msg
-                        )
-                        self.memory_manager.add_memory(
-                            Message(
-                                role="tool",
-                                content=blocked_msg,
-                                timestamp=datetime.now(),
-                                tool_call_id=tool_call_id,
-                                name=function_name,
-                                agent_name=self.agent_definition.name,
+                        ### Out-of-scope target. In interactive chat, ask the operator to
+                        ### authorize it (approval_callback). If approved, add it to the
+                        ### SESSION scope and re-execute the SAME tool exactly ONCE. The
+                        ### first attempt never reached the driver (scope is checked before
+                        ### execution), so re-executing causes no duplicate side effects.
+                        approved = False
+                        if self.approval_callback is not None:
+                            try:
+                                approved = bool(
+                                    self.approval_callback(
+                                        sv.target, function_name, function_args
+                                    )
+                                )
+                            except Exception as cb_err:
+                                logger.error(f"Approval callback failed: {cb_err}")
+                                approved = False
+
+                        if approved:
+                            logger.info(
+                                f"Operator authorized out-of-scope target '{sv.target}'; "
+                                f"adding to session scope and re-executing once."
                             )
-                        )
+                            self.tool_executor.scope.add_target(sv.target)
+                            try:
+                                tool_result = await self.tool_executor.execute(
+                                    function_name, function_args
+                                )
+                                yield ToolResultEvent(
+                                    tool_name=function_name,
+                                    tool_args=function_args,
+                                    result=str(tool_result),
+                                )
+                                self.memory_manager.add_memory(
+                                    Message(
+                                        role="tool",
+                                        content=str(tool_result),
+                                        timestamp=datetime.now(),
+                                        tool_call_id=tool_call_id,
+                                        name=function_name,
+                                        agent_name=self.agent_definition.name,
+                                    )
+                                )
+                            except Exception as e:
+                                ### Covers ScopeViolation on a second out-of-scope target in
+                                ### the same command (no re-prompt): report, don't loop.
+                                err = f"Error after approval: {str(e)}"
+                                logger.error(err)
+                                yield ToolResultEvent(
+                                    tool_name=function_name,
+                                    tool_args=function_args,
+                                    result=err,
+                                )
+                                self.memory_manager.add_memory(
+                                    Message(
+                                        role="tool",
+                                        content=err,
+                                        timestamp=datetime.now(),
+                                        tool_call_id=tool_call_id,
+                                        name=function_name,
+                                        agent_name=self.agent_definition.name,
+                                    )
+                                )
+                        else:
+                            ### No approval (operator said no, no callback, or no TTY): block.
+                            blocked_msg = (
+                                f"BLOCKED: target '{sv.target}' is out of scope. "
+                                f"The command was NOT executed. Ask the operator to authorize "
+                                f"this target before retrying, or work on an in-scope target."
+                            )
+                            logger.warning(
+                                f"Tool '{function_name}' blocked by scope: {sv.target}"
+                            )
+                            yield ToolResultEvent(
+                                tool_name=function_name,
+                                tool_args=function_args,
+                                result=blocked_msg,
+                            )
+                            self.memory_manager.add_memory(
+                                Message(
+                                    role="tool",
+                                    content=blocked_msg,
+                                    timestamp=datetime.now(),
+                                    tool_call_id=tool_call_id,
+                                    name=function_name,
+                                    agent_name=self.agent_definition.name,
+                                )
+                            )
                     except Exception as e:
                         logger.error(f"Error executing tool {function_name}: {e}")
                         error_msg = f"Error: {str(e)}"

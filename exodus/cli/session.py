@@ -44,6 +44,7 @@ class ChatSession:
         temperature: float = 0.7,
         max_tokens: Optional[int] = None,
         api_key: Optional[str] = None,
+        approval_callback=None,
     ):
         """
         Initialize a chat session.
@@ -56,6 +57,10 @@ class ChatSession:
             max_tokens: Maximum tokens for response
             api_key: API key (overrides settings and env)
         """
+        ### Callback used to ask the operator to authorize out-of-scope targets
+        ### (interactive chat only). Passed through to every AgentEngine instance.
+        self.approval_callback = approval_callback
+
         # Configuration priority: CLI args > agent config > settings.toml > env vars > defaults
         self.api_key = (
             api_key
@@ -178,6 +183,7 @@ class ChatSession:
             memory_manager=self.memory_manager,
             tool_executor=self.tool_executor,
             agent_definition=self.agent_definition,
+            approval_callback=self.approval_callback,
         )
 
     async def send_message_stream(self, user_input: str):
@@ -236,6 +242,7 @@ class ChatSession:
                         tool_executor=self.tool_executor,
                         agent_definition=self.agent_definition,
                         initial_loop_count=current_loop_count,
+                        approval_callback=self.approval_callback,
                     )
 
                     ### Continue with continuation prompt

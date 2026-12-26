@@ -197,6 +197,8 @@ def chat(
                     temperature=temperature,
                     max_tokens=max_tokens,
                     api_key=api_key,
+                    ### Interactive scope approval (y/n) for out-of-scope targets.
+                    approval_callback=display.confirm_scope,
                 )
 
             display.console.print(f'[dim]"{phrase}"[/dim]')
