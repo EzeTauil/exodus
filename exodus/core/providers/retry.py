@@ -41,6 +41,25 @@ def _transient_exceptions():
 TRANSIENT_EXCEPTIONS = _transient_exceptions()
 
 
+def _has_encoding_error(exc: BaseException) -> bool:
+    """True if a UnicodeEncodeError is anywhere in the exception chain.
+
+    litellm wraps it (e.g. a non-ASCII API key in a header) in classes that look
+    transient, sometimes several levels deep. Retrying can never fix it.
+    """
+    pending = [exc]
+    seen = set()
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        if isinstance(current, UnicodeEncodeError):
+            return True
+        seen.add(id(current))
+        pending.extend((current.__cause__, current.__context__))
+    return False
+
+
 async def call_with_retry(
     func: Callable[[], Awaitable[T]],
     *,
@@ -67,6 +86,9 @@ async def call_with_retry(
         try:
             return await func()
         except TRANSIENT_EXCEPTIONS as exc:
+            if _has_encoding_error(exc):
+                logger.error(f"Permanent LLM error (encoding, {type(exc).__name__}): not retrying.")
+                raise
             attempt += 1
             if attempt > retries:
                 logger.error(

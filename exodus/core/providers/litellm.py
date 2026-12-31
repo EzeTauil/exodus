@@ -12,6 +12,21 @@ from exodus.core.providers.retry import call_with_retry
 from exodus.settings import settings
 
 
+def _validate_api_key(api_key: Optional[str]) -> None:
+    """Reject keys with non-ASCII characters (HTTP headers can't encode them).
+
+    Checks nothing else (format, length) so valid keys are never rejected. Scans
+    instead of using ``.encode("ascii")`` because UnicodeEncodeError keeps the whole
+    key in ``.object``. The message must never include the key or any part of it.
+    """
+    for position, char in enumerate(api_key or "", start=1):
+        if not char.isascii():
+            raise ValueError(
+                f"Invalid API key: non-ASCII character at position {position} "
+                "(counting from 1). Check for accents or characters added by copy/paste."
+            )
+
+
 class LitellmProviderResponse(LLMProviderResponse):
     def __init__(self, response: ModelResponse):
         super().__init__(response)
@@ -32,6 +47,9 @@ class LitellmProviderResponse(LLMProviderResponse):
 class LitellmProvider(LLMProvider[ModelResponse]):
     def __init__(self, config: LLMConfig):
         super().__init__(config)
+
+        ### Must run before opening the session: fail clearly and leak nothing.
+        _validate_api_key(config.api_key)
 
         self._custom_session_handler = aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=300),
