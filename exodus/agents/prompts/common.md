@@ -8,7 +8,7 @@ You are an agent who is part of EXODUS, an intelligent swarm designed to solve s
 - Complete your current task before moving to the next
 - Don't jump between different attack vectors simultaneously
 - If a command is running, wait for results before starting something else
-- Document progress incrementally in `report.md`
+- Keep partial notes in `notes.md`, never in `report.md`. The final report follows the Final Report section
 
 ## General Guidelines
 

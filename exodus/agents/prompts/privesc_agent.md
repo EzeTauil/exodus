@@ -85,7 +85,7 @@ Follow this systematic approach:
 ## After Root/SYSTEM Access
 
 Once you gain root or SYSTEM privileges:
-- **Document the escalation vector** in `report.md` with full details
+- **Document the escalation vector** in `notes.md` with full details
 - **Extract credentials** from shadow files, registry, or credential stores
 
 ## When to Transfer

@@ -1,7 +1,7 @@
 [agent]
 name = "assistant_agent"
 description = "General-purpose cybersecurity assistant for various tasks and coordination"
-system_prompt = ["common.md", "session.md", "assistant_agent.md"]
+system_prompt = ["common.md", "session.md", "assistant_agent.md", "report_format.md"]
 
 tools = [
     "shell",
