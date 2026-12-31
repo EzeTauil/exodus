@@ -3,7 +3,7 @@
 ## When to Write It
 
 Write the final report when the assessment is finished, or when the user asks for a report. Do NOT write it:
-- When you transfer to another agent: the agent that finishes the assessment writes it.
+- When you are about to transfer to another agent: do NOT write the report just to avoid handing off. Transferring is expected; whichever agent actually concludes the assessment writes the final report.
 - For partial progress, a single command result, or a question that does not need a report.
 - When you are working on one task of a larger plan, unless that task is to write the report.
 
