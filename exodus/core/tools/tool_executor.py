@@ -63,7 +63,10 @@ class ToolExecutor:
                 )
                 raise ScopeViolation(target, tool_name=tool_name)
 
-    async def execute(self, tool_name: str, tool_args: dict):
+    async def execute(self, tool_name: str, tool_args: dict, *, agent_name: str):
+        ### agent_name is the identity of the ACTIVE agent. Callers must take it from the
+        ### AgentDefinition, never from LLM-controlled data (e.g. tool_args). It is only
+        ### received here for now: not checked, and not forwarded to the driver.
         ### Scope is validated in code, before any execution (also covers
         ### post-handoff and post-replanning since all tools pass through here).
         self._validate_scope(tool_name, tool_args)

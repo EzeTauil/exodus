@@ -134,7 +134,9 @@ def test_validate_scope_passes_in_scope(local_executor):
 @pytest.mark.asyncio
 async def test_execute_raises_scope_violation(local_executor):
     with pytest.raises(ScopeViolation):
-        await local_executor.execute("shell", {"command": "curl http://8.8.8.8"})
+        await local_executor.execute(
+            "shell", {"command": "curl http://8.8.8.8"}, agent_name="test_agent"
+        )
 
 
 # --------------------------------------------------------------------------- #

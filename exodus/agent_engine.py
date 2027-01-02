@@ -358,7 +358,9 @@ class AgentEngine:
                     logger.debug(f"Executing tool: {function_name} with args: {function_args}")
 
                     try:
-                        tool_result = await self.tool_executor.execute(function_name, function_args)
+                        tool_result = await self.tool_executor.execute(
+                            function_name, function_args, agent_name=self.agent_definition.name
+                        )
 
                         ### Yield tool result event for display
                         yield ToolResultEvent(
@@ -405,7 +407,9 @@ class AgentEngine:
                             self.tool_executor.scope.add_target(sv.target)
                             try:
                                 tool_result = await self.tool_executor.execute(
-                                    function_name, function_args
+                                    function_name,
+                                    function_args,
+                                    agent_name=self.agent_definition.name,
                                 )
                                 yield ToolResultEvent(
                                     tool_name=function_name,

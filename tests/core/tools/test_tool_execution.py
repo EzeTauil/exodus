@@ -54,7 +54,7 @@ class TestToolExecution:
         tool_registry.register_tool("calculator", add)
 
         # 2. Execute
-        result = await tool_executor.execute("calculator", {"a": 5, "b": 3})
+        result = await tool_executor.execute("calculator", {"a": 5, "b": 3}, agent_name="test_agent")
 
         # 3. Verify
         assert result == 8
@@ -65,7 +65,7 @@ class TestToolExecution:
         tool_registry.register_tool("echo_cli", echo_cli)
 
         # 2. Execute
-        result = await tool_executor.execute("echo_cli", {"text": "Hello World"})
+        result = await tool_executor.execute("echo_cli", {"text": "Hello World"}, agent_name="test_agent")
 
         # 3. Verify
         assert result == "Hello World"
@@ -77,13 +77,13 @@ class TestToolExecution:
 
         tool_registry.register_tool("async_reverse", async_reverse)
 
-        result = await tool_executor.execute("async_reverse", {"text": "exodia"})
+        result = await tool_executor.execute("async_reverse", {"text": "exodia"}, agent_name="test_agent")
         assert result == "aidoxe"
 
     @pytest.mark.asyncio
     async def test_missing_tool_error(self, tool_executor):
         with pytest.raises(ValueError) as excinfo:
-            await tool_executor.execute("non_existent_tool", {})
+            await tool_executor.execute("non_existent_tool", {}, agent_name="test_agent")
         assert "not found" in str(excinfo.value)
 
     @pytest.mark.asyncio
@@ -95,7 +95,7 @@ class TestToolExecution:
 
         tool_registry.register_tool("fail_cli", fail_cli)
 
-        result = await tool_executor.execute("fail_cli", {})
+        result = await tool_executor.execute("fail_cli", {}, agent_name="test_agent")
         # assert "Error:" in result
         # Check for common error patterns across languages (English/Spanish)
         assert any(
@@ -166,7 +166,7 @@ class TestToolExecution:
             pytest.fail(f"Failed to parse LLM args: {e}")
 
         # 5. Execute using the parsed dictionary
-        result = await tool_executor.execute(tool_name, args_dict)
+        result = await tool_executor.execute(tool_name, args_dict, agent_name="test_agent")
 
         # 6. Verify result
         assert result == "Weather in Madrid is 25 celsius"
