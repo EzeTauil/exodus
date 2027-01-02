@@ -15,7 +15,7 @@ from typing import Any
 AGENT_TOOL_PERMISSIONS: Mapping[str, Set[str]] = MappingProxyType(
     {
         "triage_agent": frozenset(),
-        "recon_agent": frozenset({"shell", "wait"}),
+        "recon_agent": frozenset({"scan", "wait"}),
         "exploit_agent": frozenset({"shell", "wait"}),
         "web_exploit_agent": frozenset({"shell", "wait"}),
         "privesc_agent": frozenset({"shell", "wait"}),

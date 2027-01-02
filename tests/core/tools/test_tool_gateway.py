@@ -7,18 +7,19 @@ import tomllib
 import pytest
 
 from exodus.agent_engine import AgentEngine
-from exodus.cli.session import _create_fallback_agent
+from exodus.cli.session import ChatSession, _create_fallback_agent
 from exodus.core.memory.local_json_memory import LocalJsonMemoryManager
 from exodus.core.models.agent import AgentDefinition
-from exodus.core.models.events import AutomatedEvent, ToolResultEvent
+from exodus.core.models.events import AgentChange, AutomatedEvent, ToolResultEvent
 from exodus.core.models.llm import LLMConfig, LLMProvider, LLMProviderResponse
-from exodus.core.registries import tool_registry
+from exodus.core.registries import agent_registry, tool_registry
 from exodus.core.scope import Scope, ScopeViolation
 from exodus.core.tools.permissions import AGENT_TOOL_PERMISSIONS, ToolPermissionDenied
 from exodus.core.tools.tool_executor import ToolExecutor
 from exodus.engines.automated.engine import AutomatedAgentEngine
 from exodus.settings import BASE_DIR, settings
 
+AGENTS_DIR = BASE_DIR / "exodus" / "agents" / "single"
 CURRENT_GRANTS = [(a, t) for a, tools in AGENT_TOOL_PERMISSIONS.items() for t in sorted(tools)]
 
 
@@ -110,11 +111,89 @@ def _results(events):
 
 def test_matrix_matches_current_agents():
     expected = {"DefaultChatAgent": set(_create_fallback_agent().tools)}
-    for path in (BASE_DIR / "exodus" / "agents" / "single").glob("*.toml"):
+    for path in AGENTS_DIR.glob("*.toml"):
         agent = tomllib.loads(path.read_text(encoding="utf-8"))["agent"]
         expected[agent["name"]] = set(agent["tools"])
 
     assert {name: set(tools) for name, tools in AGENT_TOOL_PERMISSIONS.items()} == expected
+
+
+def test_matrix_exact_grants():
+    """Written out by hand: the test above only proves that matrix and TOMLs agree."""
+    assert {name: set(tools) for name, tools in AGENT_TOOL_PERMISSIONS.items()} == {
+        "triage_agent": set(),
+        "recon_agent": {"scan", "wait"},
+        "exploit_agent": {"shell", "wait"},
+        "web_exploit_agent": {"shell", "wait"},
+        "privesc_agent": {"shell", "wait"},
+        "assistant_agent": {"shell", "wait"},
+        "DefaultChatAgent": set(),
+    }
+
+
+@pytest.mark.asyncio
+async def test_recon_scan_reaches_the_driver(executor):
+    args = {"target": "10.10.10.5", "profile": "service_version", "ports": "22,80"}
+    assert await executor.execute("scan", args, agent_name="recon_agent") == "ran"
+    assert executor.driver.calls == [("scan", args)]
+
+
+@pytest.mark.asyncio
+async def test_recon_shell_is_denied(executor):
+    args = {"action": "create", "session_name": "s", "command": "id"}
+    with pytest.raises(ToolPermissionDenied):
+        await executor.execute("shell", args, agent_name="recon_agent")
+    assert executor.driver.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "agent_name", ["exploit_agent", "web_exploit_agent", "privesc_agent", "assistant_agent"]
+)
+async def test_other_agents_keep_shell(executor, agent_name):
+    args = {"action": "create", "session_name": "s", "command": "id"}
+    assert await executor.execute("shell", args, agent_name=agent_name) == "ran"
+    assert executor.driver.calls == [("shell", args)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["chat", "auto"])
+async def test_recon_cannot_smuggle_shell_through_handoff(executor, monkeypatch, tmp_path, mode):
+    """[transfer_to_exploit_agent, shell] in one batch, with the real agents and matrix:
+    recon's shell never runs, under any identity; exploit's own shell still does."""
+    recon = AgentDefinition.from_toml(AGENTS_DIR / "recon_agent.toml")
+    exploit = AgentDefinition.from_toml(AGENTS_DIR / "exploit_agent.toml")
+    monkeypatch.setitem(agent_registry._agents, "exploit_agent", exploit)
+    memory = LocalJsonMemoryManager()
+
+    def shell(command, call_id):
+        return _Call("shell", call_id, action="create", session_name="s", command=command)
+
+    turns = [
+        [_Call("transfer_to_exploit_agent", "t1", reason="test"), shell("smuggled", "s1")],
+        [shell("own", "s2")],
+    ]
+    if mode == "auto":
+        automated_cfg = settings._config["agent"].setdefault("automated", {})
+        monkeypatch.setitem(automated_cfg, "max_iterations_per_task", 2)
+        engine = AutomatedAgentEngine(
+            _Provider(*turns), memory, executor, recon, checkpoint_dir=tmp_path
+        )
+        events = [e async for e in engine.run_automated(objective="go", session_id="v")]
+    else:
+        ### Real session handoff logic, without its LLM/API key setup.
+        session = ChatSession.__new__(ChatSession)
+        session.approval_callback = None
+        session.agent_definition = recon
+        session.llm_provider = _Provider(*turns, "done")
+        session.memory_manager = memory
+        session.tool_executor = executor
+        session.agent_engine = AgentEngine(session.llm_provider, memory, executor, recon)
+        events = [e async for e in session.send_message_stream("go")]
+
+    assert [e.new_agent_name for e in events if isinstance(e, AgentChange)] == ["exploit_agent"]
+    assert _results(events)[0].startswith("SKIPPED")
+    assert {(name, args["command"]) for name, args in executor.driver.calls} == {("shell", "own")}
 
 
 @pytest.mark.asyncio
@@ -174,12 +253,12 @@ async def test_missing_or_malformed_matrix_denies(executor, matrix):
 async def test_allowed_tool_still_goes_through_scope(executor):
     executor.scope = Scope(allow=["10.10.10.0/24"])
     with pytest.raises(ScopeViolation):
-        await executor.execute("shell", {"command": "nmap 8.8.8.8"}, agent_name="recon_agent")
+        await executor.execute("scan", {"target": "8.8.8.8"}, agent_name="recon_agent")
     assert executor.driver.calls == []
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("agent_name", ["triage_agent", "DefaultChatAgent"])
+@pytest.mark.parametrize("agent_name", ["triage_agent", "DefaultChatAgent", "recon_agent"])
 async def test_tools_override_cannot_exceed_matrix(executor, agent_name):
     """`--tools shell` overwrites AgentDefinition.tools; the matrix is still the ceiling.
 

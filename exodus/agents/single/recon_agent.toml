@@ -1,10 +1,10 @@
 [agent]
 name = "recon_agent"
 description = "Expert in reconnaissance, enumeration, and information gathering"
-system_prompt = ["common.md", "session.md", "recon_agent.md", "report_format.md"]
+system_prompt = ["common.md", "recon_agent.md", "report_format.md"]
 
 tools = [
-    "shell",
+    "scan",
     "wait",
 ]
 handoffs = ["triage_agent", "exploit_agent", "web_exploit_agent", "privesc_agent"]

@@ -206,7 +206,7 @@ class FakeProvider(LLMProvider):
 
 def _agent_def():
     return AgentDefinition(
-        name="recon_agent",
+        name="exploit_agent",  # must be granted `shell` by the real permission matrix
         description="test",
         system_prompt="You are a test agent.",
         tools=["shell"],
