@@ -4,6 +4,11 @@ from exodus.core.registries import tool_registry
 from exodus.core.scope import Scope, ScopeViolation, extract_targets
 from exodus.core.tools.drivers.docker_executor_driver import DockerExecutorDriver
 from exodus.core.tools.drivers.local_executor_driver import LocalExecutorDriver
+from exodus.core.tools.permissions import (
+    AGENT_TOOL_PERMISSIONS,
+    ToolPermissionDenied,
+    is_tool_allowed,
+)
 from exodus.logs import logger
 from exodus.settings import settings
 
@@ -13,6 +18,9 @@ class ToolExecutor:
         ### Default execution mode is "docker" (isolated). "local" must be chosen explicitly.
         self.execution_mode = settings.get("agent.execution_mode", "docker")
         self.tool_registry = tool_registry
+
+        ### Tool Gateway: agent -> tools matrix (deny by default).
+        self.permissions = AGENT_TOOL_PERMISSIONS
 
         ### Scope enforcement (allow-list). Mutable at runtime (session scope).
         self.scope = Scope.from_settings(settings)
@@ -43,6 +51,12 @@ class ToolExecutor:
         )
         print(banner, file=sys.stderr, flush=True)
 
+    def _check_permission(self, agent_name: str, tool_name: str) -> None:
+        """Tool Gateway: raise ToolPermissionDenied unless the matrix grants the tool."""
+        if not is_tool_allowed(self.permissions, agent_name, tool_name):
+            logger.warning(f"Permission denied: agent '{agent_name}' requested tool '{tool_name}'")
+            raise ToolPermissionDenied(agent_name, tool_name)
+
     def _validate_scope(self, tool_name: str, tool_args: dict) -> None:
         """Enforce the scope allow-list BEFORE execution.
 
@@ -65,8 +79,11 @@ class ToolExecutor:
 
     async def execute(self, tool_name: str, tool_args: dict, *, agent_name: str):
         ### agent_name is the identity of the ACTIVE agent. Callers must take it from the
-        ### AgentDefinition, never from LLM-controlled data (e.g. tool_args). It is only
-        ### received here for now: not checked, and not forwarded to the driver.
+        ### AgentDefinition, never from LLM-controlled data (e.g. tool_args). It is not
+        ### forwarded to the driver.
+        ### Permission goes BEFORE scope, so a forbidden tool can never trigger a scope
+        ### approval. Both are raised outside the try so callers can tell them apart.
+        self._check_permission(agent_name, tool_name)
         ### Scope is validated in code, before any execution (also covers
         ### post-handoff and post-replanning since all tools pass through here).
         self._validate_scope(tool_name, tool_args)

@@ -113,6 +113,7 @@ def local_executor():
     tool_registry.load_from_plugins()
     ex = ToolExecutor()
     ex.scope = Scope(allow=["10.10.10.0/24"])
+    ex.permissions = {"test_agent": {"shell"}}
     return ex
 
 
@@ -347,6 +348,7 @@ def _tool_executor_with_probe():
     tool_registry.register_tool("probe", _probe)
     ex = ToolExecutor()
     ex.scope = Scope(allow=["10.10.10.0/24"])
+    ex.permissions = {"recon_agent": {"probe"}}
     return ex
 
 

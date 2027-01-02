@@ -10,7 +10,19 @@ from exodus.core.tools.tool_executor import ToolExecutor
 # --- Fixtures ---
 @pytest.fixture
 def tool_executor():
-    return ToolExecutor()
+    executor = ToolExecutor()
+    ### Test matrix. Includes the unregistered tool so "not found" is still exercised.
+    executor.permissions = {
+        "test_agent": {
+            "calculator",
+            "echo_cli",
+            "async_reverse",
+            "fail_cli",
+            "weather_tool",
+            "non_existent_tool",
+        }
+    }
+    return executor
 
 
 @pytest.fixture(autouse=True)

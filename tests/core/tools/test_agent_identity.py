@@ -117,6 +117,7 @@ def spy(monkeypatch):
     tool_registry.register_tool(PROBE, _identity_probe)
     executor = _SpyExecutor()
     executor.scope = Scope(allow=["10.10.10.0/24"])
+    executor.permissions = {"alpha_agent": {PROBE}, "beta_agent": {PROBE}}
     return executor
 
 

@@ -383,9 +383,13 @@ system_prompt = "You are a pentesting expert. Analyze targets."
 - **name**: Unique agent identifier
 - **description**: Brief description for handoffs
 - **system_prompt**: String or array of `.md` files from `prompts/`
-- **tools**: List of tool names (e.g., `["core_bash"]`)
+- **tools**: List of tool names (e.g., `["core_bash"]`). Each one must also be granted in the permission matrix (see below)
 - **handoffs**: Other agents to transfer control to
 - **max_iterations**: Override global iteration limit (optional)
+
+### Tool Permissions
+
+`exodus/core/tools/permissions.py` defines which tools each agent may run, and everything not listed there is denied. When you add an agent or give it a new tool, update that matrix too. The TOML `tools` list and the `--tools` flag only choose what is offered to the model: they cannot grant more than the matrix.
 
 ### Per-Agent LLM Settings
 

@@ -366,7 +366,7 @@ class AutomatedAgentEngine(AgentEngine):
                 )
 
                 handoff_occurred = False
-                for tool_call in tool_calls:
+                for index, tool_call in enumerate(tool_calls):
                     function_name = tool_call.function.name
                     tool_call_id = tool_call.id
 
@@ -396,6 +396,29 @@ class AutomatedAgentEngine(AgentEngine):
                     ### Check if this is a handoff request
                     if function_name.startswith("transfer_to_"):
                         target_agent_name = function_name.replace("transfer_to_", "")
+
+                        ### Reject targets this agent may not hand off to. The active agent
+                        ### does not change, so the rest of the batch keeps its identity.
+                        handoff_error = self._validate_handoff(target_agent_name)
+                        if handoff_error is not None:
+                            logger.warning(handoff_error)
+                            yield ToolResultEvent(
+                                tool_name=function_name,
+                                tool_args=function_args,
+                                result=handoff_error,
+                            )
+                            self.memory_manager.add_memory(
+                                Message(
+                                    role="tool",
+                                    content=handoff_error,
+                                    timestamp=datetime.now(),
+                                    tool_call_id=tool_call_id,
+                                    name=function_name,
+                                    agent_name=self.agent_definition.name,
+                                )
+                            )
+                            continue
+
                         reason = function_args.get("reason", "No reason provided")
 
                         logger.info(
@@ -414,6 +437,13 @@ class AutomatedAgentEngine(AgentEngine):
                                 agent_name=self.agent_definition.name,
                             )
                         )
+
+                        ### The handoff ends this batch: the remaining calls were requested by
+                        ### the outgoing agent and must not run as the new one.
+                        for skipped_event in self._skip_tool_calls(
+                            tool_calls[index + 1 :], target_agent_name
+                        ):
+                            yield skipped_event
 
                         ### Yield AgentChange event
                         yield AgentChange(new_agent_name=target_agent_name, reason=reason)
@@ -453,9 +483,8 @@ class AutomatedAgentEngine(AgentEngine):
 
                         logger.info(f"Switched to {target_agent_name}, continuing task execution")
                         handoff_occurred = True
-                        # We don't break anymore to allow other tools in the same response to execute
-                        # though typically a handoff IS the final action in a turn.
-                        continue
+                        ### Stop here: the new agent decides from scratch on its own turn.
+                        break
 
                     ### Regular tool execution
                     logger.info(f"Executing tool: {function_name}")

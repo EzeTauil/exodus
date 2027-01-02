@@ -1,6 +1,6 @@
 import json
 from datetime import datetime
-from typing import Any, AsyncIterator, Dict, List, Union
+from typing import Any, AsyncIterator, Dict, List, Optional, Union
 
 from exodus.core.models.agent import AgentDefinition, HandoffRequest
 from exodus.core.models.events import AgentChange, ToolCallEvent, ToolResultEvent
@@ -240,6 +240,44 @@ class AgentEngine:
 
         return args, None
 
+    def _validate_handoff(self, target_agent_name: str) -> Optional[str]:
+        """Return an error message if the ACTIVE agent may not hand off to the target."""
+        allowed = [
+            name for name in self.agent_definition.handoffs if name in agent_registry._agents
+        ]
+        if target_agent_name in allowed:
+            return None
+        return (
+            f"HANDOFF DENIED: agent '{self.agent_definition.name}' cannot transfer to "
+            f"'{target_agent_name}'. Allowed targets: {', '.join(allowed) or 'none'}."
+        )
+
+    def _skip_tool_calls(self, tool_calls, target_agent_name: str) -> List[ToolResultEvent]:
+        """Answer, WITHOUT executing them, the calls left in a batch after a handoff.
+
+        Every tool_call needs a tool reply right after its assistant message, otherwise
+        the history is invalid for the next LLM request.
+        """
+        events = []
+        for tool_call in tool_calls:
+            name = tool_call.function.name
+            result = (
+                f"SKIPPED: not executed because control was transferred to {target_agent_name}."
+            )
+            logger.info(f"Tool call '{name}' skipped after handoff to {target_agent_name}")
+            self.memory_manager.add_memory(
+                Message(
+                    role="tool",
+                    content=result,
+                    timestamp=datetime.now(),
+                    tool_call_id=tool_call.id,
+                    name=name,
+                    agent_name=self.agent_definition.name,
+                )
+            )
+            events.append(ToolResultEvent(tool_name=name, tool_args={}, result=result))
+        return events
+
     async def run_loop(self, user_input: str) -> AsyncIterator[Union[str, HandoffRequest]]:
         """
         Execute the agent loop. Yields chunks of text or HandoffRequest.
@@ -300,7 +338,7 @@ class AgentEngine:
                     )
                 )
 
-                for tool_call in tool_calls:
+                for index, tool_call in enumerate(tool_calls):
                     function_name = tool_call.function.name
                     tool_call_id = tool_call.id
 
@@ -330,6 +368,29 @@ class AgentEngine:
                     ### Check if this is a handoff request
                     if function_name.startswith("transfer_to_"):
                         target_agent_name = function_name.replace("transfer_to_", "")
+
+                        ### Reject targets this agent may not hand off to. The active agent
+                        ### does not change, so the rest of the batch keeps its identity.
+                        handoff_error = self._validate_handoff(target_agent_name)
+                        if handoff_error is not None:
+                            logger.warning(handoff_error)
+                            yield ToolResultEvent(
+                                tool_name=function_name,
+                                tool_args=function_args,
+                                result=handoff_error,
+                            )
+                            self.memory_manager.add_memory(
+                                Message(
+                                    role="tool",
+                                    content=handoff_error,
+                                    timestamp=datetime.now(),
+                                    tool_call_id=tool_call_id,
+                                    name=function_name,
+                                    agent_name=self.agent_definition.name,
+                                )
+                            )
+                            continue
+
                         reason = function_args.get("reason", "No reason provided")
 
                         logger.info(
@@ -348,6 +409,13 @@ class AgentEngine:
                                 agent_name=self.agent_definition.name,
                             )
                         )
+
+                        ### The handoff ends this batch: the remaining calls were requested by
+                        ### the outgoing agent and must not run as the new one.
+                        for skipped_event in self._skip_tool_calls(
+                            tool_calls[index + 1 :], target_agent_name
+                        ):
+                            yield skipped_event
 
                         ### Yield AgentChange event
                         yield AgentChange(new_agent_name=target_agent_name, reason=reason)
