@@ -1,6 +1,7 @@
 import asyncio
 
 from exodus.core.decorators import tool
+from exodus.plugins.core_tools.scan import scan
 from exodus.plugins.core_tools.session import shell
 
 
@@ -31,4 +32,5 @@ class CoreToolsPlugin:
             sum.tool_name: sum,
             wait.tool_name: wait,
             shell.tool_name: shell,
+            scan.tool_name: scan,
         }
